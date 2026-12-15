@@ -1,0 +1,11 @@
+{
+  "providers": {
+    "strata": {
+      "models": {
+        "qwen4-35b-a3b-custom-qwen4-uncensored-xl-miaomiao-neural-mtp": {
+          "capabilities": {"input": ["text", "image"], "output": ["text"], "tools": true}
+        }
+      }
+    }
+  }
+}

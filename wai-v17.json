@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "workflow": {
+    "1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"waiIllustriousSDXL_v170.safetensors"}},
+    "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":""}},
+    "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":""}},
+    "4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},
+    "5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":1234,"steps":25,"cfg":5.5,"sampler_name":"euler_ancestral","scheduler":"normal","denoise":1}},
+    "6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},
+    "7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"wai-v17-elastic"}}
+  },
+  "fields": {
+    "positive":{"node":"2","input":"text"},
+    "negative":{"node":"3","input":"text"},
+    "width":{"node":"4","input":"width"},
+    "height":{"node":"4","input":"height"},
+    "seed":{"node":"5","input":"seed"}
+  }
+}
