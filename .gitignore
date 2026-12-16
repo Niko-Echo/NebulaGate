@@ -3,6 +3,7 @@
 /.native-*/
 /dist/
 /bridge/
+/assets/*-preview.png
 *.syso
 *.ico
 *.exe

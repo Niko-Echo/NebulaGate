@@ -16,11 +16,11 @@
 | 实时监控 | 查看 CPU、GPU、内存、显存、模型盘读写及 token 速度，可开启 HUD |
 | 多端接入 | 从首页复制本机 API 地址，按需开启 Tailscale 远程共享 |
 
-## 界面预览
+## 图标预览
 
-首页、模型库、引擎库与实时监控截图待补。下图展示应用图标和系统托盘的待机、就绪、游戏让路及异常状态。
+下图为应用图标与系统托盘四态图标预览：上方展示应用主图标的多尺寸渲染（16 / 24 / 32 / 48 / 256 px），下方展示系统托盘在待机、就绪、游戏让路和异常四种状态下（16 / 32 px 实际尺寸与放大视图）在深浅背景中的对比效果。
 
-![应用与四态托盘](./docs/preview.png)
+![应用主图标与四态托盘预览](./docs/preview.png)
 
 ## 开始使用
 
@@ -29,7 +29,11 @@
 3. 在首页选择模型和引擎，点击「一键加载」。就绪后从首页复制地址和密钥到客户端。密钥仅保存在本机。
 4. 需要远程调用时再开启共享并完成 Tailscale 授权。单独部署时请将 `preview-share.exe` 保留在主程序旁。
 
-原生界面不依赖 Python。模型管理等功能使用 Python 桥接，可通过 `NATIVE_PREVIEW_PYTHON`、`NATIVE_PREVIEW_STRATA_CONTROL` 和 `NATIVE_PREVIEW_BASALT_PYTHON` 指定环境。部分模型及绘图默认路径仍针对本机布局，迁移时需检查路径。
+原生界面不依赖 Python。模型管理等功能使用 Python 桥接，可通过 `NATIVE_PREVIEW_PYTHON`、`NATIVE_PREVIEW_STRATA_CONTROL`、`NATIVE_PREVIEW_BASALT_PYTHON`、`NATIVE_PREVIEW_STRATA_ROOTS` 和 `NATIVE_PREVIEW_BASALT_ROOTS` 指定或补充运行环境与引擎路径。
+
+**本机路径与 E 盘限制**：当前代码仍包含面向开发机 E 盘的固定路径假设，在无对应目录的机器或盘符上使用相关功能时需注意：
+- 首页默认模型库根目录（`home_choices_windows.go` 中的 `modelsRoot`）及部分默认引擎探测路径硬编码为 `E:\Strata\Modles`、`E:\Strata\control`（其中 `modelsRoot` 无环境变量覆盖）。
+- 本地 WD 图像标签推理（`vision_windows.go`）固定调用 `E:\Strata\vision-env\wd\Scripts\python.exe`，并将临时缓存目录设为 `E:\Strata\vision-env\cache`；部分附属脚本与测试同样引用了 `E:\Strata\...` 路径。
 
 ## 从源码构建
 
@@ -43,6 +47,8 @@ go test -count=1 ./...
 ```
 
 构建脚本从 `runtime-src/` 生成桥接代码，输出到 `dist/`。完整安装包为 `NebulaGate-Installed.zip`。涉及管理员权限的清理组件请按[部署与验证说明](./CACHE-INSTALL.md)单独检查。默认构建未签名。
+
+> **可选脚本说明**：根目录的 `build-vision.ps1` 仅用于本机阶段联调与验证，不是常规发布构建入口。该脚本依赖本机未入库的 `.build/` 目录文件（如 `.build/astra3/mod` 离线模块缓存和 `.build/coexist/verify.py` 验证脚本），在干净的仓库副本中无法直接运行；日常构建与验证请使用 `./build.ps1` 与 `go test`。
 
 ## 目录
 
