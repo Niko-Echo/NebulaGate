@@ -191,14 +191,14 @@ def build_fixture(root, temp):
     for symbol in ("provisionerSHA256", "provisionedSHA256"):
         flags += f" -X native-launcher/internal/cacheauth.{symbol}={hashlib.sha256(b'').hexdigest()}"
     subprocess.run([root.parent / "toolchain/go/bin/go.exe", "build", "-overlay", overlay,
-                    "-ldflags", flags, "-o", exe, "."], cwd=root, check=True,
+                    "-ldflags", flags, "-o", exe, "./cmd/nebulagate"], cwd=root, check=True,
                    env={**os.environ, "GOPROXY": "off", "GOTOOLCHAIN": "local"},
                    creationflags=subprocess.CREATE_NO_WINDOW)
     return exe
 
 
 def main():
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     user.SetProcessDPIAware()
     with tempfile.TemporaryDirectory(prefix="native-cache-smoke-") as directory:
         temp = Path(directory)

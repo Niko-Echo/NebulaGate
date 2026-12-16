@@ -231,7 +231,7 @@ def smoke(temp, exe, env, state, sources, engines, starts):
 
 
 def main():
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     user.SetProcessDPIAware()
     user.GetThreadDesktop.restype = wintypes.HANDLE
     user.GetUserObjectInformationW.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,

@@ -3,6 +3,7 @@
 /.native-*/
 /dist/
 /bridge/
+/cmd/nebulagate/bridge/
 /assets/*-preview.png
 *.syso
 *.ico
@@ -35,8 +36,8 @@ engines/
 *.db*
 *.sqlite*
 *.json*
-!/wai-v17.json
-!/vision-opencode.json
+!/cmd/nebulagate/wai-v17.json
+!/tests/vision-opencode.json
 *.yaml
 *.yml
 *.toml

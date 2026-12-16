@@ -349,7 +349,7 @@ def generate():
     files[ROOT / "assets" / "NebulaGate-Light.ico"] = icon_directory(light_frames)
     files[ROOT / "assets" / "NebulaGate-Light-preview.png"] = light_preview(images)
     files[ROOT / "assets" / "NebulaGate-preview.png"] = comparison(images)
-    files[ROOT / "nebula_windows_amd64.syso"] = resource_object(resources)
+    files[ROOT / "cmd" / "nebulagate" / "nebula_windows_amd64.syso"] = resource_object(resources)
     return files
 
 

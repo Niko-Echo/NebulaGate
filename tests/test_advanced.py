@@ -8,8 +8,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-root = Path(__file__).resolve().parent
-sys.path[:0] = [str(root / "bridge"), "E:/Strata/control"]
+root = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(root / "cmd" / "nebulagate" / "bridge"), "E:/Strata/control"]
 import preview_bridge as bridge
 import launcher
 from serve import server

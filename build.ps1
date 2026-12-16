@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$BridgeOnly,
     [switch]$LauncherOnly,
     [string]$CacheSigningThumbprint,
@@ -9,7 +9,8 @@ $ErrorActionPreference = 'Stop'
 $go = Join-Path (Split-Path $PSScriptRoot) 'toolchain\go\bin\go.exe'
 if (!(Test-Path -LiteralPath $go)) { $go = (Get-Command go.exe -ErrorAction Stop).Source }
 $original = Join-Path $PSScriptRoot 'runtime-src'
-$assets = Join-Path $PSScriptRoot 'bridge'
+if (!(Test-Path -LiteralPath (Join-Path $original 'launcher.py'))) { $original = Join-Path (Split-Path $PSScriptRoot) 'launcher' }
+$assets = Join-Path $PSScriptRoot 'cmd\nebulagate\bridge'
 $out = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force $assets,$out | Out-Null
 foreach ($name in @('launcher.py','game_watch.py','winjob.py','winprocess.py','winresources.py')) {
@@ -140,10 +141,11 @@ foreach ($line in $hooks.Keys) {
 }
 [IO.File]::WriteAllText($launcher, $text, $utf8)
 
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'preview_cache.py') -Destination (Join-Path $assets 'wincache.py')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'preview_bridge.py') -Destination $assets
+$runtimeSrc = Join-Path $PSScriptRoot 'runtime-src'
+Copy-Item -LiteralPath (Join-Path $runtimeSrc 'preview_cache.py') -Destination (Join-Path $assets 'wincache.py')
+Copy-Item -LiteralPath (Join-Path $runtimeSrc 'preview_bridge.py') -Destination $assets
 foreach ($name in @('vision_assets.py','wd_worker.py')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $assets
+    Copy-Item -LiteralPath (Join-Path $runtimeSrc $name) -Destination $assets
 }
 if ($BridgeOnly) { return }
 
@@ -163,7 +165,7 @@ if (!$env:GOPROXY) {
     $env:GOPROXY = if (Test-Path -LiteralPath $offlineProxy) { ([uri]$offlineProxy).AbsoluteUri } else { 'off' }
 }
 $env:GOTOOLCHAIN = 'local'
-if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'nebula_windows_amd64.syso'))) {
+if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'cmd\nebulagate\nebula_windows_amd64.syso'))) {
     throw 'Missing NebulaGate resources. Run: python -B assets/generate_brand.py'
 }
 if ($CacheSigningThumbprint -and $CacheSigningThumbprint -notmatch '^[a-fA-F0-9]{40}$') {
@@ -188,7 +190,7 @@ function Get-CacheSHA256([string]$path) {
 }
 $launcherExe = Join-Path $out 'NebulaGate.exe'
 $stage = Join-Path $out 'CacheStage.exe'
-$installGuide = Join-Path $PSScriptRoot 'CACHE-INSTALL.md'
+$installGuide = Join-Path $PSScriptRoot 'docs\CACHE-INSTALL.md'
 Push-Location $PSScriptRoot
 try {
     $manual = Join-Path $out 'CacheManual.exe'
@@ -242,7 +244,7 @@ try {
     $deployerHash = Get-CacheSHA256 $deployer
     $flags = "-s -w -H windowsgui -X native-launcher/internal/cacheauth.provisionerSHA256=$provisionHash -X native-launcher/internal/cacheauth.provisionedSHA256=$deployerHash"
     $flags += " -X native-launcher/internal/cacheauth.standbyHelperSHA256=$(Get-CacheSHA256 $helper)"
-    & $go build -trimpath -buildvcs=false -ldflags $flags -o $launcherExe .
+    & $go build -trimpath -buildvcs=false -ldflags $flags -o $launcherExe ./cmd/nebulagate
     if ($LASTEXITCODE) { throw 'NebulaGate build failed.' }
     Sign-CacheReleaseFile $launcherExe
     Compress-Archive -LiteralPath $stage,$installGuide -DestinationPath (Join-Path $out 'CacheComponent-Release.zip') -Force
@@ -270,7 +272,7 @@ try {
     $overlay = Join-Path $overlayDir 'overlay.json'
     $replace = @{}
     $replace[$state] = $replacement
-    . (Join-Path $PSScriptRoot 'share-overlay.ps1')
+    . (Join-Path $PSScriptRoot 'scripts\share-overlay.ps1')
     [IO.File]::WriteAllText($overlay, (@{Replace=$replace} | ConvertTo-Json -Depth 3), $utf8)
     Push-Location $share
     try {

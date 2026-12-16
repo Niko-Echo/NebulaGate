@@ -184,7 +184,7 @@ def smoke_on_private_desktop(script=__file__):
 
 def main():
     user.SetProcessDPIAware()
-    exe = Path(__file__).parent.resolve() / "dist" / "NebulaGate.exe"
+    exe = Path(__file__).resolve().parent.parent / "dist" / "NebulaGate.exe"
     work = exe.parents[2]
     with exe.open("rb") as file:
         data = file.read(512)

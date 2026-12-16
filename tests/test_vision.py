@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE / "bridge"), "E:/Strata/vision-env/test", "E:/Strata/control"]
+sys.path[:0] = [str(HERE.parent / "cmd" / "nebulagate" / "bridge"), "E:/Strata/vision-env/test", "E:/Strata/control"]
 import launcher
 import preview_bridge as bridge
 import wd_worker as wd
