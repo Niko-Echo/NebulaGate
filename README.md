@@ -139,6 +139,7 @@ CPU、内存、GPU、显存与模型盘读写曲线，支持 30 分钟历史回�
 
 | | 教程 | 内容 |
 |:-:|---|---|
+| 🤖 | [**Agent 快速安装指南**](./docs/guides/AGENT-SETUP.md) | 不想手动折腾？直接扔给任意 AI Agent 帮你体检并完成配置 |
 | ① | [**5 分钟快速上手**](./docs/guides/01-quickstart.md) | 准备引擎 → 导入模型 → 一键加载 → 接入客户端 |
 | ② | [**按需绘图**](./docs/guides/02-image-generation.md) | ComfyUI 与 WAI 放置、三种显存模式 |
 | ③ | [**远程与自动唤醒**](./docs/guides/03-remote-wake.md) | Tailscale 授权、唤醒三档、Mac 进度插件 |
