@@ -149,6 +149,19 @@ CPU、内存、GPU、显存与模型盘读写曲线，支持 30 分钟历史回�
 
 <br>
 
+## ✦ 下载与安装
+
+在 GitHub Releases 提供两个 Windows x64 预发行包（默认未代码签名）：
+
+| 版本 | 说明 | 适合人群 |
+|---|---|---|
+| **Lite 版** | 轻量安装包，复用本机已安装的 Python 3.12，缺少运行时界面会直接提示 | 已安装 Python 环境的进阶用户 |
+| **Full 版** | 离线自带私有运行工具链，开箱即用，无需另装 Python | 希望一键安装的普通用户 |
+
+<sub>注：模型权重、推理引擎（Strata / Basalt）与 ComfyUI 需按教程单独准备；管理员内存清理组件默认关闭，仅在用户主动授权后启用。</sub>
+
+<br>
+
 ## ✦ 从源码构建
 
 需要 Windows x64、PowerShell 7、Go 1.26.2+、Python 3.12。
@@ -180,6 +193,14 @@ docs/               图文教程、截图与技术文档
 <br>
 
 > [!NOTE]
-> **当前边界** · 唤醒进度为主机动态估算与客户端平滑插值（非已读字节） · ControlNet 缺权重默认不启用 · Paseo Mac/iOS 冷启动进度已完成实录，OpenCode Desktop 2.4.4（38 版）与真实显存画质仍待进一步实机验收 · Ledger 仅登记为暂缓实验
+> **当前边界（预览版 40）** · 唤醒进度为主机历史动态估算与客户端平滑插值（非已读字节） · Paseo 39 插件标为实验功能，OpenCode Desktop 2.4.4 插件待进一步真机验收 · ControlNet 仅完成 WAI SDXL 单图显式 Canny 单机实出图验证（缺权重时默认不启用） · 真实显存峰值与画质以本机环境为准
 
-<div align="center"><sub>NebulaGate · 为一台常开的 Windows 显卡而写</sub></div>
+## ✦ 致谢与第三方项目
+
+NebulaGate 本身不分发第三方模型权重，仅提供本地调度与桥接，感谢以下开源项目与生态：
+
+- **推理与绘图**：Strata、Basalt、ComfyUI（及 WAI SDXL / IP-Adapter / ControlNet Union 生态）
+- **网络与客户端**：Tailscale（`tsnet`）、OpenCode、Paseo
+- **监控思路参考**：Argus（轻量监控历史与异常上下文设计）
+
+<div align="center"><sub>NebulaGate · MPL-2.0 License · 为一台常开的 Windows 显卡而写</sub></div>

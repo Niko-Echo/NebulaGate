@@ -2,6 +2,11 @@
 
 本文档汇总自发布基线 `7dde028` 以来同步至源码仓库的主要更新，并明确区分已实现/离线测试范围与尚未真机实证的边界。
 
+## 2026-12-21 · 预览版 40、MPL-2.0 许可与双版发布准备
+- **许可证与致谢**：根目录新增 `LICENSE`（MPL-2.0），在 `README.md` 补充第三方项目致谢与 Lite / Full 双版安装说明。
+- **ControlNet Union（单图显式 Canny）**：新增 `controlnet_windows.go`、`controlnet_windows_test.go` 与 `docs/CONTROLNET.md`，完成 WAI SDXL 单图显式 Canny 单机实出图验证（非全客户端验收）。
+- **Mac / iOS 进度插件**：Paseo 39 标为实验功能；保留 OpenCode Desktop 2.4.4 适配说明。
+
 ## 2026-12-21 · 动态加载估算、平滑进度与 Mac 38 插件（第一批）
 - **主机动态加载历史预测与平滑进度**：新增 `load_timing_windows.go`、`load_motion_windows.go` 及配套单测，基于历史加载耗时动态估算进度并平滑推进；修复 `advanced_panel_windows.go` 重载就绪后的状态同步。
 - **手机远程面板平滑动画**：更新 `internal/remote/panel.html` 并新增 `internal/remote/panel_motion_test.mjs`。
