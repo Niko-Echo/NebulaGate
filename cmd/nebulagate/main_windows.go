@@ -239,6 +239,9 @@ func main() {
 		backend: detectBackend(home, local, exeDir), roots: knownRoots(local, exeDir),
 		gateway: gatewayPhases("unavailable", "unavailable"),
 		page:    homePage, modelIndex: -1, controls: make(map[int]control)}
+	if regular(filepath.Join(exeDir, "Windows-Editions.md")) && !bridgeRuntimeOK(app.backend.python) {
+		alert(0, "未检测到可用的 Python 3.12 x64 标准库。可继续浏览界面，模型和共享桥接需要 Python。请安装 Full 版，或将 NATIVE_PREVIEW_PYTHON 指向可用的 python.exe 后重启。", 48)
+	}
 	app.dragRate = readDragRate(home)
 	app.startup = startupState
 	app.library, app.libraryErr = openLibrary(app.libraryPath)

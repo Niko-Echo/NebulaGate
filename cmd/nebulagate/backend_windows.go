@@ -25,6 +25,18 @@ var bridgeFiles embed.FS
 
 var provisionMu sync.Mutex
 
+func bridgeRuntimeOK(path string) bool {
+	if !filepath.IsAbs(path) || strings.Contains(strings.ToLower(path), `\microsoft\windowsapps\`) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-I", "-S", "-B", "-c",
+		`import sys,ctypes,ssl,msvcrt,sqlite3,http.server;sys.exit(sys.version_info[:2] != (3,12) or sys.maxsize < 2**32)`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	return cmd.Run() == nil
+}
+
 const gatewayPort = "47834"
 
 const legacyStrata = `E:\Strata`
