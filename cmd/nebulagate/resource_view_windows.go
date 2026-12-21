@@ -38,21 +38,36 @@ var resourceColors = [resourceRows]uintptr{
 }
 
 type resourceHistory struct {
+	disk   [historyLength]*diskMetrics
 	values [historyLength]reading
+	times  [historyLength]time.Time
 	next   int
 }
 
 func (h *resourceHistory) push(value reading) {
+	h.pushSample(value, nil)
+}
+
+func (h *resourceHistory) pushSample(value reading, disk *diskMetrics) {
+	h.disk[h.next] = disk
 	h.values[h.next] = value
 	h.next = (h.next + 1) % len(h.values)
 }
 
 type resourceView struct {
-	history        [resourceRows]resourceHistory
-	names, values  [resourceRows]string
-	diskKey, round string
-	at             time.Time
-	selection      model
+	pressure            diskPressure
+	events              monitorEvents
+	series              [resourceRows]monitorSeries
+	long                bool
+	picked              monitorPoint
+	pickRow             int
+	nextHost, nextToken time.Time
+	background          bool
+	history             [resourceRows]resourceHistory
+	names, values       [resourceRows]string
+	diskKey, round      string
+	at                  time.Time
+	selection           model
 }
 
 func (a *application) buildResourceControls() {
@@ -66,47 +81,89 @@ func (a *application) buildResourceControls() {
 		a.add(homePage, resourceValue+i, "STATIC", "—", notify|0x4082, x+49, y, resourceWidth-58, 17, a.small)
 		a.resourceView.names[i], a.resourceView.values[i] = resourceNames[i], "—"
 	}
-	a.renderResources(resourceSample{diskState: "未选"})
+}
+
+func (v *resourceView) due(now time.Time, background bool) (host, tokens bool) {
+	// Schedule against wall-clock buckets, not the previous timer delivery.
+	// Aim inside each bucket so a late tick does not move every later deadline.
+	now = now.Round(0)
+	if v.background && !background {
+		v.nextHost = time.Time{}
+	}
+	v.background = background
+	// Allow for timer jitter without letting the two schedules drift together.
+	due := func(next *time.Time, period time.Duration) bool {
+		if now.Add(100*time.Millisecond).Before(*next) && next.Sub(now) <= period {
+			return false
+		}
+		*next = now.Add(period)
+		return true
+	}
+	tokens = due(&v.nextToken, resourceInterval)
+	if !background {
+		return due(&v.nextHost, resourceInterval), tokens
+	}
+	if left := v.nextHost.Sub(now); left > 0 && left <= monitorBucket+time.Second {
+		return false, tokens
+	}
+	v.nextHost = now.Truncate(monitorBucket).Add(monitorBucket + time.Second)
+	return true, tokens
 }
 
 func (a *application) pollResources() {
 	if a.sampling || a.closing {
 		return
 	}
-	if visible, _, _ := user.NewProc("IsWindowVisible").Call(a.hwnd); !a.monitor.config().Overlay && (visible == 0 || a.page != homePage && a.page != performancePage) {
+	shown := a.panelShown()
+	now := time.Now()
+	c := a.monitor.config()
+	overlayActive := c.Overlay && !(c.HideHUDInGame && a.monitor.game.Load().busy(now))
+	host, tokens := a.resourceView.due(now, !shown && !(overlayActive && c.Detail >= 3))
+	if !host && !tokens {
 		return
 	}
 	selected, _ := a.homeModel()
 	if a.resourceView.selection != selected {
 		a.resourceView.selection = selected
+		a.resourceView.pressure.reset()
 		for _, row := range []int{4, 5} {
 			a.resourceView.history[row] = resourceHistory{}
-			a.setResourceText(row, resourceNames[row], "—")
+			a.resourceView.series[row] = monitorSeries{}
+			a.resourceView.names[row], a.resourceView.values[row] = resourceNames[row], "—"
 		}
-		user.NewProc("InvalidateRect").Call(a.controls[resourceGraph+2].handle, 0, 0)
+		host = true
 	}
 	a.sampling = true
-	imageSelected := a.choices.WAI && a.page == homePage
+	imageBusy := false
+	if a.imageWorker != nil {
+		if act := a.imageWorker.activity.Load(); act != nil {
+			imageBusy = act.phase == "generating" || act.phase == "releasing"
+		}
+	}
+	imageSelected := host && shown && a.choices.WAI && a.page == homePage && !(imageBusy && a.imageAssets.weights && a.imageAssets.engine)
 	choice := a.choices
-	performanceVisible := a.page == performancePage
+	performanceVisible := shown && a.page == performancePage
 	go func() {
 		var assets portableImageAssets
 		if imageSelected {
 			assets = choice.assets()
 		}
-		sample := a.sampler.sample(a.backend, selected)
-		if performanceVisible {
+		sample := a.sampler.sampleParts(a.backend, selected, host, tokens)
+		if host && performanceVisible {
 			sample.cpuTemperature, sample.cpuPower = sampleCPUSensors()
+			if !sample.cpuPower.valid {
+				sample.cpuPower = a.sampler.energy.power(time.Now())
+			}
 		}
 		a.queue(func() {
 			a.sampling = false
 			current, _ := a.homeModel()
-			if a.page == homePage && imageSelected && a.choices == choice && !a.closing {
+			if a.page == homePage && imageSelected && a.choices == choice && !a.closing && a.panelShown() {
 				a.imageAssets = assets
 				a.renderImageStatus()
 			}
 			if current == selected && !a.closing {
-				a.renderResources(sample)
+				a.acceptResources(sample, now, host, tokens)
 			}
 		})
 	}()
@@ -134,27 +191,62 @@ func tokenSpeed(value reading) string {
 	return decimal(value, " tok/s")
 }
 
+func memoryPercent(used reading, total uint64) reading {
+	if !used.valid || total == 0 || used.value > float64(total) {
+		return reading{}
+	}
+	return measured(100 * used.value / float64(total))
+}
+
 func memoryReading(used reading, total uint64) (fraction reading, text string) {
-	if !used.valid || total == 0 {
+	fraction = memoryPercent(used, total)
+	if !fraction.valid {
 		return reading{}, "—"
 	}
 	usedText := decimal(measured(used.value/(1<<30)), "")
 	totalText := decimal(measured(float64(total)/(1<<30)), " GiB")
-	return measured(100 * used.value / float64(total)), usedText + "/" + totalText
+	return fraction, usedText + "/" + totalText
 }
 
 func (a *application) renderResources(sample resourceSample) {
+	a.acceptResources(sample, time.Now(), true, true)
+}
+
+func (a *application) acceptResources(sample resourceSample, now time.Time, host, tokens bool) {
+	now = now.Round(0) // history includes sleep even when the monotonic clock stops
 	view := &a.resourceView
-	now := time.Now()
-	if !view.at.IsZero() && now.Sub(view.at) > 3*resourceInterval {
+	if !view.at.IsZero() && (now.Before(view.at) || now.Sub(view.at) > monitorGap) {
 		view.history = [resourceRows]resourceHistory{}
+		view.picked = monitorPoint{}
+		if now.Before(view.at) {
+			view.series = [resourceRows]monitorSeries{}
+		}
+		a.monitor.sample = resourceSample{diskKey: view.diskKey, round: view.round}
+	}
+	old := a.monitor.sample
+	oldVRAM := memoryPercent(old.vram, old.vramTotal)
+	if !host {
+		old.round, old.live, old.mean, old.tokenAt, old.output = sample.round, sample.live, sample.mean, sample.tokenAt, sample.output
+		sample = old
+	} else if !tokens {
+		sample.round, sample.live, sample.mean, sample.tokenAt, sample.output = old.round, old.live, old.mean, old.tokenAt, old.output
+	}
+	a.monitor.sample = sample
+	if tokens {
+		a.monitor.text.observe(sample)
 	}
 	view.at = now
 	if view.diskKey != sample.diskKey {
+		view.pressure.reset()
 		view.history[4], view.history[5] = resourceHistory{}, resourceHistory{}
+		view.series[4], view.series[5] = monitorSeries{}, monitorSeries{}
+		if view.pickRow == 4 || view.pickRow == 5 {
+			view.picked = monitorPoint{}
+		}
 		view.diskKey = sample.diskKey
 	}
-	if view.round != sample.round {
+	newRound := view.round != sample.round
+	if newRound {
 		view.history[6], view.history[7] = resourceHistory{}, resourceHistory{}
 		view.round = sample.round
 	}
@@ -178,41 +270,88 @@ func (a *application) renderResources(sample resourceSample) {
 	values := [resourceRows]string{decimal(sample.cpu, "%"), ramText, gpuText, vramText, diskRead, diskWrite,
 		tokenSpeed(sample.live), tokenSpeed(sample.mean)}
 	points := [resourceRows]reading{sample.cpu, ram, sample.gpu, vram, sample.read, sample.write, sample.live, sample.mean}
-	for row, value := range values {
-		a.setResourceText(row, names[row], value)
-		view.history[row].push(points[row])
+	view.names, view.values = names, values
+	var disk *diskMetrics
+	if host {
+		view.pressure.observe(now, &sample, &view.events)
+		if sample.read.valid || sample.write.valid {
+			// Share only the immutable numbers between both traces. Their
+			// throughput peaks may come from different samples in one bucket.
+			snapshot := sample.diskIO
+			disk = &snapshot
+		}
+	}
+	for row, p := range points {
+		if row < 6 && !host || row >= 6 && !tokens {
+			continue
+		}
+		h := &view.history[row]
+		gapLimit := 3 * resourceInterval
+		if row < 6 {
+			gapLimit = monitorGap
+		}
+		if prev := h.times[(h.next+historyLength-1)%historyLength]; !prev.IsZero() && now.Sub(prev) > gapLimit {
+			h.push(reading{})
+		}
+		h.times[h.next] = now
+		var metrics *diskMetrics
+		if row == 4 || row == 5 {
+			metrics = disk
+		}
+		h.pushSample(p, metrics)
+		view.series[row].pushSample(now, p, row >= 6 && newRound, metrics)
+	}
+	view.validatePick()
+	a.refreshResourcePage()
+	if monitorColor(3, oldVRAM) != monitorColor(3, vram) && a.panelShown() {
+		if a.page == homePage {
+			user.NewProc("InvalidateRect").Call(a.controls[resourceValue+3].handle, 0, 1)
+		} else if a.page == performancePage {
+			user.NewProc("InvalidateRect").Call(a.controls[detailLabel+3].handle, 0, 1)
+		}
+	}
+}
+
+func (a *application) refreshResourcePage() {
+	if !a.panelShown() {
+		return
+	}
+	if a.page == performancePage {
+		a.renderPerformance(a.monitor.sample)
+		return
+	}
+	if a.page != homePage {
+		return
+	}
+	for row, name := range a.resourceView.names {
+		if name == resourceNames[row] {
+			name = miniResourceNames[row]
+		}
+		a.textIfChanged(resourceName+row, name)
+		a.textIfChanged(resourceValue+row, strings.Replace(a.resourceView.values[row], " GiB", "G", 1))
 	}
 	for col := range resourceRows / 2 {
 		user.NewProc("InvalidateRect").Call(a.controls[resourceGraph+col].handle, 0, 0)
 	}
-	a.renderPerformance(sample)
-}
-
-func (a *application) setResourceText(row int, name, value string) {
-	view := &a.resourceView
-	if name != view.names[row] {
-		mini := name
-		if name == resourceNames[row] {
-			mini = miniResourceNames[row]
-		}
-		a.text(resourceName+row, mini)
-		view.names[row] = name
-	}
-	if value != view.values[row] {
-		mini := strings.Replace(value, " GiB", "G", 1)
-		a.text(resourceValue+row, mini)
-		view.values[row] = value
-	}
 }
 
 func (a *application) graphScale(row int) float64 {
+	return a.traceScale(row, a.page == performancePage && a.resourceView.long)
+}
+
+func (a *application) traceScale(row int, long bool) float64 {
 	scale := 100.0
 	if row >= 4 {
 		// Share scales within the disk and speed pairs so the lines are comparable.
 		scale = 1
 		above := row &^ 1
-		for _, h := range a.resourceView.history[above : above+2] {
-			for _, value := range h.values {
+		n := historyLength
+		if long {
+			n = monitorCount
+		}
+		for r := above; r <= above+1; r++ {
+			for i := range n {
+				value := a.resourceView.plotPoint(r, i, long)
 				if value.valid {
 					scale = max(scale, value.value)
 				}
@@ -223,17 +362,21 @@ func (a *application) graphScale(row int) float64 {
 }
 
 func (a *application) paintResourceGraph(info *drawItem, row int) {
+	if notice := a.diskContextFor(row); notice != nil {
+		a.paintDiskContext(info, notice, row)
+		return
+	}
 	color := resourceColors[row]
 	a.paintResourcePlot(info.dc, info.area, color)
-	a.drawResourceTrace(info.dc, info.area, row, color, a.px(2), false)
+	a.drawResourceTrace(info.dc, info.area, row, color, a.px(2), false, true)
 }
 
 func (a *application) paintMiniGraph(info *drawItem, row int) {
 	area, dc := info.area, info.dc
 	colors := [...]uintptr{launcherAccent, greenColor, amberColor, rgb(139, 92, 246)}
 	a.paintResourcePlot(dc, area, colors[row/2])
-	a.drawResourceTrace(dc, area, row, colors[row/2], 1, true)
-	a.drawResourceTrace(dc, area, row+1, resourceColors[row+1], 1, false)
+	a.drawResourceTrace(dc, area, row, colors[row/2], 1, true, false)
+	a.drawResourceTrace(dc, area, row+1, resourceColors[row+1], 1, false, false)
 }
 
 func blendPlotColor(color uintptr, percent uint32) uintptr {
@@ -296,39 +439,105 @@ func fillSpark(dc uintptr, area rect, points []point, color uintptr) {
 	}
 }
 
-func (a *application) drawResourceTrace(dc uintptr, area rect, row int, color uintptr, width int, spark bool) {
-	scale := a.graphScale(row)
-	graph := a.resourceView.history[row]
-	pen, _, _ := gdi.NewProc("CreatePen").Call(0, uintptr(width), color)
-	selectObject := gdi.NewProc("SelectObject")
-	old, _, _ := selectObject.Call(dc, pen)
-	defer func() {
-		selectObject.Call(dc, old)
-		gdi.NewProc("DeleteObject").Call(pen)
-	}()
-	var points [historyLength]point
+func (a *application) drawResourceTrace(dc uintptr, area rect, row int, color uintptr, width int, spark, detail bool) {
+	v := &a.resourceView
+	long := detail && v.long
+	n := historyLength
+	if long {
+		n = monitorCount
+	}
+	scale := a.traceScale(row, long)
+	if long {
+		if i := v.cursorIndex(); i >= 0 {
+			x := plotX(area, i, n)
+			fillColor(dc, rect{x, area.Top + 1, x + 1, area.Bottom - 1}, secondaryColor)
+		}
+	}
+	var points [monitorCount]point
+	type marker struct {
+		pt    point
+		color uintptr
+	}
+	var markers []marker
+	var selected point
+	hasSelected := false
+	ink := color
 	count := 0
+	dot := func(p point, radius int32, b uintptr) {
+		r := rect{max(area.Left+1, p.X-radius), max(area.Top+1, p.Y-radius), min(area.Right-1, p.X+radius+1), min(area.Bottom-1, p.Y+radius+1)}
+		fillRect.Call(dc, pointer(&r), b)
+	}
 	flush := func() {
 		if count > 1 {
 			if spark {
 				fillSpark(dc, area, points[:count], color)
 			}
+			pen, _, _ := createPen.Call(0, uintptr(width), ink)
+			old, _, _ := selectObject.Call(dc, pen)
 			gdi.NewProc("Polyline").Call(dc, uintptr(unsafe.Pointer(&points[0])), uintptr(count))
+			selectObject.Call(dc, old)
+			deleteObject.Call(pen)
 		} else if count == 1 {
-			gdi.NewProc("SetPixelV").Call(dc, uintptr(points[0].X), uintptr(points[0].Y), color)
+			if detail {
+				b := brush(ink)
+				dot(points[0], int32(a.px(1)), b)
+				deleteObject.Call(b)
+			} else {
+				setPixel.Call(dc, uintptr(points[0].X), uintptr(points[0].Y), ink)
+			}
 		}
 		count = 0
 	}
-	for i := range graph.values {
-		value := graph.values[(graph.next+i)%len(graph.values)]
-		if !value.valid {
+	for i := range n {
+		value := v.plotPoint(row, i, long)
+		if !value.valid || value.start {
 			flush()
+		}
+		if !value.valid {
 			continue
 		}
-		x := area.Left + 2 + int32(i)*(area.Right-area.Left-4)/(historyLength-1)
-		y := area.Bottom - 2 - int32(min(1, value.value/scale)*float64(area.Bottom-area.Top-4))
+		if row == 3 {
+			if next := monitorColor(row, value.reading); next != ink {
+				if count > 0 {
+					last := points[count-1]
+					flush()
+					points[0], count = last, 1
+				}
+				ink = next
+			}
+		}
+		x := plotX(area, i, n)
+		y := plotY(area, value.value, scale)
 		points[count] = point{x, y}
+		if detail {
+			if diskPeak(row, value.reading) {
+				markers = append(markers, marker{points[count], stripWhite})
+			} else if vramAnomaly(row, value.reading) {
+				markers = append(markers, marker{points[count], monitorColor(row, value.reading)})
+			}
+		}
+		if detail && row == v.pickRow && v.picked.valid && !v.picked.at.IsZero() && value.at.Equal(v.picked.at) {
+			selected, hasSelected = points[count], true
+		}
 		count++
 	}
 	flush()
+	if len(markers) > 0 {
+		// A sustained VRAM warning can have 360 dots of the same color.
+		brushes := make(map[uintptr]uintptr, 3)
+		for _, m := range markers {
+			if brushes[m.color] == 0 {
+				brushes[m.color] = brush(m.color)
+			}
+			dot(m.pt, int32(a.px(1)), brushes[m.color])
+		}
+		for _, b := range brushes {
+			deleteObject.Call(b)
+		}
+	}
+	if hasSelected {
+		b := brush(launcherAccent)
+		dot(selected, int32(a.px(3)), b)
+		deleteObject.Call(b)
+	}
 }

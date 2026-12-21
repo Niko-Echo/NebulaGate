@@ -16,11 +16,45 @@ import (
 )
 
 type cacheReport struct {
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason"`
-	Before  *int64 `json:"available_before_bytes"`
-	After   *int64 `json:"available_after_bytes"`
-	Delta   *int64 `json:"observed_delta_bytes"`
+	Observed int64  `json:"observed_unix,omitempty"`
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason"`
+	Before   *int64 `json:"available_before_bytes"`
+	After    *int64 `json:"available_after_bytes"`
+	Delta    *int64 `json:"observed_delta_bytes"`
+}
+
+func availableRAM() *int64 {
+	total, available := physicalMemory()
+	if total == 0 {
+		return nil
+	}
+	n := int64(available)
+	return &n
+}
+
+func measureCache(run func() cacheReport, sample func() *int64) cacheReport {
+	before := sample()
+	r := run()
+	after := sample()
+	r.Observed = time.Now().Unix()
+	if r.Outcome == "completed" || r.Outcome == "partial" {
+		r.Before, r.After, r.Delta = before, after, nil
+		if before != nil && after != nil {
+			d := *after - *before
+			r.Delta = &d
+		}
+	}
+	return r
+}
+
+func (b backend) lastRAM() string {
+	var r cacheReport
+	if readJSON(filepath.Join(b.stateDir(), "cache-last.json"), &r) != nil || r.Observed <= 0 || (r.Outcome != "completed" && r.Outcome != "partial") {
+		return ""
+	}
+	r.Reason = ""
+	return time.Unix(r.Observed, 0).Format("01-02 ") + cacheReportText(r, nil)
 }
 
 func decodeCacheReport(output []byte) (cacheReport, error) {
@@ -36,15 +70,23 @@ func decodeCacheReport(output []byte) (cacheReport, error) {
 	return report, nil
 }
 
-func runManualCache(run, manual func() (cacheauth.Result, error)) (report cacheReport) {
-	result, err := run()
-	if errors.Is(err, cacheauth.ErrUnavailable) {
-		result, err = manual()
-		report.Outcome, report.Reason = cacheauth.ManualReport(result, err)
+func protectedCache(run func() (cacheauth.Result, error)) cacheReport {
+	return measureCache(func() cacheReport {
+		outcome, reason := cacheauth.ResultReport(run())
+		return cacheReport{Outcome: outcome, Reason: reason}
+	}, availableRAM)
+}
+func runManualCache(run, manual func() (cacheauth.Result, error)) cacheReport {
+	return measureCache(func() (report cacheReport) {
+		result, err := run()
+		if errors.Is(err, cacheauth.ErrUnavailable) {
+			result, err = manual()
+			report.Outcome, report.Reason = cacheauth.ManualReport(result, err)
+			return report
+		}
+		report.Outcome, report.Reason = cacheauth.ResultReport(result, err)
 		return report
-	}
-	report.Outcome, report.Reason = cacheauth.ResultReport(result, err)
-	return report
+	}, availableRAM)
 }
 
 func (b backend) cacheAutoSetting() (bool, error) {
@@ -161,6 +203,9 @@ func cacheReportText(report cacheReport, err error) string {
 		"completed": "内存清理完成", "partial": "部分清理完成", "failed": "清理失败",
 		"skipped": "未执行清理", "cancelled": "已取消清理",
 	}[report.Outcome]
+	if report.Observed > 0 {
+		status = time.Unix(report.Observed, 0).Format("15:04:05") + " · " + status
+	}
 	reason := map[string]string{
 		"an owned model is active or starting":                      "托管模型正在运行或启动",
 		"another cache operation is in progress":                    "另一项缓存操作正在进行",
@@ -194,10 +239,16 @@ func cacheReportText(report cacheReport, err error) string {
 	}
 	if report.Before != nil && report.After != nil && report.Delta != nil {
 		mib := float64(1 << 20)
-		status += fmt.Sprintf("\n系统可用内存 %.1f → %.1f MiB（%+.1f MiB，非清理释放量）",
+		status += fmt.Sprintf("\n系统可用 RAM %.1f → %.1f MiB（%+.1f MiB，非清理释放量）",
 			float64(*report.Before)/mib, float64(*report.After)/mib, float64(*report.Delta)/mib)
 	} else {
-		status += "\n未取得完整的前后内存读数"
+		value := func(p *int64) string {
+			if p == nil {
+				return "缺测"
+			}
+			return fmt.Sprintf("%.1f MiB", float64(*p)/(1<<20))
+		}
+		status += "\n系统可用 RAM " + value(report.Before) + " → " + value(report.After) + " · 未取得完整读数"
 	}
 	return status
 }
@@ -294,8 +345,7 @@ func (a *application) changeCacheAuthorization() {
 }
 
 func serveCacheClient() {
-	outcome, reason := cacheauth.ResultReport(cacheauth.Run())
-	if err := json.NewEncoder(os.Stdout).Encode(cacheReport{Outcome: outcome, Reason: reason}); err != nil {
+	if err := json.NewEncoder(os.Stdout).Encode(protectedCache(cacheauth.Run)); err != nil {
 		os.Exit(1)
 	}
 }
@@ -376,6 +426,13 @@ func (a *application) cleanCache() {
 		report := runManualCache(cacheauth.Run, func() (cacheauth.Result, error) {
 			return cacheauth.RequestManual(hwnd)
 		})
+		if report.Outcome == "completed" || report.Outcome == "partial" {
+			safe := report
+			safe.Reason = ""
+			if data, err := json.Marshal(safe); err == nil {
+				_ = atomicWrite(filepath.Join(a.backend.stateDir(), "cache-last.json"), data)
+			}
+		}
 		a.queue(func() {
 			a.showCacheReport(cacheReportText(report, nil))
 			if a.page == settingsPage && !a.closing {

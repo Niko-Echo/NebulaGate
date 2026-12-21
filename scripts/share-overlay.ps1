@@ -8,6 +8,7 @@ $proxyText = $proxyText.Replace('"strconv"', '"strconv"' + "`n`t" + '"regexp"').
 if (r.RequestURI == "/mcp" && (r.Method == "POST" || r.Method == "GET" || r.Method == "DELETE")) ||
             (r.Method == http.MethodGet && imageRead.MatchString(r.RequestURI)) ||
             (r.Method == http.MethodPost && imageWrite.MatchString(r.RequestURI)) ||
+            (r.Method == http.MethodGet && r.RequestURI == "/v1/wake/status") ||
             (r.Method == http.MethodGet && r.RequestURI == "/v1/models")
 '@)
 $proxyText += @'

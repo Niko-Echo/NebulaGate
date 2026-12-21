@@ -19,6 +19,8 @@ const (
 	hardwareToggle    = 470
 	detailGraph       = 400
 	detailLabel       = 410
+	perfLive          = 418
+	perfHistory       = 419
 	gameField         = 430
 	overlayGameToggle = 489
 	detailCardWidth   = 271
@@ -72,13 +74,19 @@ func (c *monitorConfig) toggleGameMode() {
 }
 
 type monitorState struct {
-	settings atomic.Pointer[monitorConfig]
-	status   atomic.Pointer[string]
-	game     atomic.Pointer[gameDetection]
-	overlay  uintptr
-	sample   resourceSample
-	text     textTrace
-	comfy    samplingTrace
+	settings    atomic.Pointer[monitorConfig]
+	status      atomic.Pointer[string]
+	game        atomic.Pointer[gameDetection]
+	overlay     uintptr
+	painted     time.Time
+	paintConfig monitorConfig
+	paintArea   rect
+	paintDPI    uintptr
+	paintCells  []stripCell
+	hadTrace    bool
+	sample      resourceSample
+	text        textTrace
+	comfy       samplingTrace
 }
 
 type stripOption struct {
@@ -204,16 +212,28 @@ func (a *application) buildPerformance() {
 			send.Call(a.controls[id].handle, 0x143, 0, str(name))
 		}
 	}
-	button(perfBack, "‹ 首页", 185, 19, 72)
-	button(hardwareToggle, "硬件信息", 263, 19, 85)
-	button(overlayToggle, "", 354, 19, 78)
-	combo(overlayPosition, positions, 438, 21, 99)
-	button(stripOpen, "HUD设置 ›", 543, 19, 89)
-	button(perfGame, "游戏监测 ›", 638, 19, 89)
+	button(perfBack, "‹ 首页", 182, 19, 58)
+	button(perfLive, "实时", 244, 19, 46)
+	button(perfHistory, "30分钟", 294, 19, 61)
+	button(hardwareToggle, "硬件", 359, 19, 48)
+	button(overlayToggle, "", 411, 19, 73)
+	combo(overlayPosition, positions, 488, 19, 96)
+	button(stripOpen, "HUD设置", 588, 19, 73)
+	button(perfGame, "游戏监测", 665, 19, 64)
 	for i := range resourceRows {
 		x, y := detailCardOrigin(i)
 		label(detailLabel+i, "", x+4, y+2, detailCardWidth-8, a.font)
-		a.add(page, detailGraph+i, "STATIC", "", 0xd, x+plotInset, y+23, detailCardWidth-2*plotInset, 80, a.small)
+		top := 23
+		if i == 4 || i == 5 {
+			top = diskPlotTop
+			a.add(page, diskDetail+i-4, "STATIC", "", 0xc080, x+plotInset, y+22, detailCardWidth-2*plotInset, 18, a.small)
+		}
+		a.add(page, detailGraph+i, "STATIC", "", 0x10d, x+plotInset, y+top, detailCardWidth-2*plotInset, 103-top, a.small)
+	}
+	a.add(page, eventStrip, "STATIC", "", 0x10d, 191, 448, 529, 16, a.small)
+	label(eventCaption, "", 191, 468, 164, a.small)
+	for i := range peakNames {
+		a.add(page, peakButton+i, "BUTTON", "", 0x1000b, 357+i*122, 466, 119, 22, a.small)
 	}
 	cpu := "CPU"
 	if k, e := registry.OpenKey(registry.LOCAL_MACHINE, `HARDWARE\DESCRIPTION\System\CentralProcessor\0`, registry.QUERY_VALUE); e == nil {
@@ -225,7 +245,7 @@ func (a *application) buildPerformance() {
 	label(cpuInfo, fmt.Sprintf("%d 逻辑处理器   %s", runtime.NumCPU(), cpu), 186, 392, 541, a.small)
 	label(gpuInfo, "", 186, 412, 541, a.small)
 	label(weightInfo, "", 186, 432, 541, a.small)
-	label(471, "32 点 / 2 秒采样   磁盘与速度各自共用量程   CPU 温度和功率需 LibreHardwareMonitor :8085", 186, 452, 541, a.small)
+	label(471, "点曲线查看时间和数值 · 30分钟显示每5秒峰值 · 盘速亮点表示 >300 MB/s", 186, 452, 541, a.small)
 	label(gameInfo, "", 186, 472, 541, a.small)
 
 	page = stripPage
@@ -308,9 +328,28 @@ func (a *application) monitorCommand(id, n int) bool {
 	if n != 0 {
 		return false
 	}
+	if id >= detailGraph && id < detailGraph+resourceRows && a.page == performancePage {
+		a.selectMonitorPoint(id - detailGraph)
+		return true
+	}
+	if id >= eventStrip && id < peakButton+3 && a.page == performancePage {
+		a.timelineCommand(id)
+		return true
+	}
 	switch id {
+	case perfLive, perfHistory:
+		defer a.batchPageRedraw()()
+		a.resourceView.long = id == perfHistory
+		a.resourceView.picked = monitorPoint{}
+		a.resourceView.events.selected = monitorEvent{}
+		a.layoutTimeline()
+		for _, button := range []int{perfLive, perfHistory} {
+			user.NewProc("InvalidateRect").Call(a.controls[button].handle, 0, 0)
+		}
+		a.renderPerformance(a.monitor.sample)
 	case hardwareToggle:
 		a.showHardwareInfo(!a.hardwareInfoVisible)
+		a.refreshResourcePage()
 	case perfBack:
 		a.navigate(homePage)
 	case perfGame:
@@ -357,12 +396,16 @@ func (a *application) renderGameStatus() {
 	} else if p := a.monitor.status.Load(); p != nil && c.Mode != gameOff {
 		s += "   " + *p
 	}
-	a.text(gameInfo, s)
-	a.text(gameStatus, s)
+	if a.page == performancePage && a.hardwareInfoVisible {
+		a.textIfChanged(gameInfo, s)
+	} else if a.page == gamePage {
+		a.textIfChanged(gameStatus, s)
+	}
 }
 func (a *application) showHardwareInfo(on bool) {
 	defer a.batchPageRedraw()()
 	a.hardwareInfoVisible = on
+	a.layoutTimeline()
 	for _, id := range []int{cpuInfo, gpuInfo, weightInfo, 471, gameInfo} {
 		show.Call(a.controls[id].handle, boolWord(on)*5)
 	}
@@ -370,21 +413,28 @@ func (a *application) showHardwareInfo(on bool) {
 		show.Call(a.controls[id].handle, boolWord(!on)*5)
 	}
 	if on {
-		a.text(hardwareToggle, "速度曲线")
+		a.text(hardwareToggle, "曲线")
 	} else {
-		a.text(hardwareToggle, "硬件信息")
+		a.text(hardwareToggle, "硬件")
 	}
 }
 func (a *application) renderPerformance(s resourceSample) {
 	if a.controls[detailGraph].handle == 0 {
 		return
 	}
-	a.monitor.sample = s
-	a.monitor.text.observe(s)
+	a.refreshTimeline()
 	for i, v := range a.resourceView.values {
+		if a.hardwareInfoVisible && i >= 6 {
+			continue
+		}
 		switch i {
 		case 0:
-			v += "(" + decimal(s.cpuTemperature, "°C") + ") " + decimal(s.cpuPower, "W")
+			if s.cpuTemperature.valid {
+				v += "(" + decimal(s.cpuTemperature, "°C") + ")"
+			}
+			if s.cpuPower.valid {
+				v += " " + decimal(s.cpuPower, "W")
+			}
 		case 1, 3:
 			h := a.resourceView.history[i]
 			if fraction := h.values[(h.next+historyLength-1)%historyLength]; fraction.valid {
@@ -396,8 +446,30 @@ func (a *application) renderPerformance(s resourceSample) {
 				v += "   " + s.gpuState
 			}
 		}
-		a.text(detailLabel+i, a.resourceView.names[i]+"   "+v)
+		caption := a.resourceView.names[i] + "   " + v
+		if notice := a.diskContextFor(i); notice != nil {
+			caption = notice.windowTitle(i)
+		}
+		metrics := s.diskIO
+		if p := a.resourceView.picked; p.valid && !p.at.IsZero() && a.resourceView.pickRow == i {
+			caption = monitorCaption(a.resourceView.names[i], i, p)
+			metrics = diskMetrics{}
+			if p.disk != nil {
+				metrics = *p.disk
+			}
+		}
+		if i == 4 || i == 5 {
+			if ev := a.resourceView.events.selected; a.resourceView.long && !a.hardwareInfoVisible && ev.disk != nil {
+				metrics = ev.disk.metrics
+				caption = monitorCaption([2]string{"事件读", "事件写"}[i-4], i, monitorPoint{reading: ev.disk.rate[i-4], at: ev.at})
+			}
+			a.textIfChanged(diskDetail+i-4, metrics.caption(i))
+		}
+		a.textIfChanged(detailLabel+i, caption)
 		user.NewProc("InvalidateRect").Call(a.controls[detailGraph+i].handle, 0, 0)
+	}
+	if !a.hardwareInfoVisible {
+		return
 	}
 	if s.gpuName == "" {
 		s.gpuName = "GPU 0"
@@ -405,8 +477,7 @@ func (a *application) renderPerformance(s resourceSample) {
 	if s.weight == "" {
 		s.weight = "—"
 	}
-	a.text(gpuInfo, fmt.Sprintf("%s   %s   风扇 %s", s.gpuName, decimal(s.clock, " MHz"), decimal(s.fan, "%")))
-	a.text(weightInfo, "模型盘（整卷吞吐）  "+s.weight)
+	a.textIfChanged(gpuInfo, fmt.Sprintf("%s   %s   风扇 %s", s.gpuName, decimal(s.clock, " MHz"), decimal(s.fan, "%")))
+	a.textIfChanged(weightInfo, "模型盘（整卷吞吐）  "+s.weight)
 	a.renderGameStatus()
-	a.updateOverlay()
 }

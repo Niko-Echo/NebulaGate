@@ -90,14 +90,23 @@ type samplingTrace struct {
 func (r *samplingTrace) snapshot(now time.Time) ([]ratePoint, reading) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var live reading
+	return append([]ratePoint(nil), r.points...), r.latestLocked(now)
+}
+
+func (r *samplingTrace) latest(now time.Time) reading {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.latestLocked(now)
+}
+
+func (r *samplingTrace) latestLocked(now time.Time) reading {
 	if r.active && len(r.points) > 0 {
 		p := r.points[len(r.points)-1]
-		if now.Sub(p.at) <= staleRate {
-			live = measured(p.value)
+		if age := now.Round(0).Sub(p.at); age >= 0 && age <= staleRate {
+			return measured(p.value)
 		}
 	}
-	return append([]ratePoint(nil), r.points...), live
+	return reading{}
 }
 
 type progressEvent struct {

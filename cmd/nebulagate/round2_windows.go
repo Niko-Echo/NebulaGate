@@ -48,7 +48,7 @@ type roundTwo struct {
 	startupAvailable                    bool
 }
 
-var softwareCards = [...][2]int{{12, 160}, {170, 288}, {298, 390}, {400, 492}}
+var softwareCards = [...][2]int{{12, 160}, {166, 246}, {252, 408}, {414, 496}}
 
 const engineCardTop, engineCardStride, engineCardHeight = 108, 92, 84
 const engineInfoLeft, engineInfoRight, engineControlsLeft, engineControlsRight = 196, 520, 536, 716
@@ -107,22 +107,36 @@ func (a *application) buildRoundTwo() {
 	button(cacheAdminButton, "请求授权", 620, 52, 108)
 	label(234, "", 184, 87, 544, 20, a.small)
 	a.add(p, cacheStatus, "STATIC", "尚未执行清理", 0x80, 184, 109, 544, 39, a.small)
-	label(235, "游戏联动", 184, 182, 136, 22, a.heading)
-	label(ruleStatus, "", 326, 182, 402, 22, a.small)
-	button(gameSwitch, "", 184, 212, 102)
-	combo(ruleList, 294, 212, 238)
-	button(addRule, "添加 .exe", 540, 212, 98)
-	button(removeRule, "移除", 646, 212, 82)
-	label(236, "按进程名匹配 · 排除列表优先。更多检测规则见「实时监控 › 游戏监测」。", 184, 250, 544, 26, a.small)
-	label(237, "远程共享 · Tailscale", 184, 310, 210, 24, a.heading)
-	label(authStatus, "", 396, 310, 332, 24, a.small)
-	button(autoShare, "", 184, 348, 300)
-	button(reauthorize, "重新授权", 492, 348, 236)
-	label(238, "HUD 与常规", 184, 412, 544, 24, a.heading)
-	button(gameHUD, "", 184, 450, 152)
-	button(minimizeTray, "", 344, 450, 148)
-	button(loginStart, "", 500, 450, 104)
-	button(openLogs, "打开日志目录", 612, 450, 116)
+	label(235, "游戏联动", 184, 177, 136, 22, a.heading)
+	label(ruleStatus, "", 326, 177, 402, 22, a.small)
+	button(gameSwitch, "", 184, 203, 102)
+	combo(ruleList, 294, 203, 238)
+	button(addRule, "添加 .exe", 540, 203, 98)
+	button(removeRule, "移除", 646, 203, 82)
+	label(237, "远程共享 · Tailscale", 184, 263, 210, 24, a.heading)
+	label(authStatus, "", 396, 263, 332, 24, a.small)
+	button(autoShare, "", 184, 290, 162)
+	button(wakeSwitch, "自动唤醒：常关", 354, 290, 198)
+	button(reauthorize, "重新授权", 560, 290, 168)
+	combo(wakeIdle, 184, 328, 204)
+	for _, minutes := range idleMinutes {
+		s := "空闲卸载：永不"
+		if minutes > 0 {
+			s = fmt.Sprintf("空闲卸载：%d 分钟", minutes)
+		}
+		send.Call(a.controls[wakeIdle].handle, 0x143, 0, str(s))
+	}
+	button(wakeManualSwitch, "手动卸载暂停：开", 396, 328, 162)
+	button(wakeGameSwitch, "游戏暂停：开", 566, 328, 162)
+	label(236, "自定义策略 · 仅自定义档生效", 184, 366, 204, 30, a.small)
+	button(wakeTimeoutSwitch, "超时 120s", 396, 366, 136)
+	button(wakeCooldownSwitch, "冷却 10s", 540, 366, 136)
+	button(wakeHelp, "ⓘ", 684, 366, 44)
+	label(238, "HUD 与常规", 184, 425, 544, 24, a.heading)
+	button(gameHUD, "", 184, 454, 152)
+	button(minimizeTray, "", 344, 454, 148)
+	button(loginStart, "", 500, 454, 104)
+	button(openLogs, "打开日志目录", 612, 454, 116)
 }
 
 func (a *application) renderRows() {

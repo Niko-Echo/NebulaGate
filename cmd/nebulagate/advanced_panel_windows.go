@@ -497,6 +497,9 @@ func (d *advancedPanel) startApply(v settings, reload bool) {
 				}
 			}
 			if reload && !d.image {
+				if err == nil && request.operation != nil && !request.operation.canceled.Load() && !a.forcing {
+					a.wake.resumeAuto()
+				}
 				d.observed, d.observation = advancedObserved{}, nil
 			}
 			d.hint(hint)

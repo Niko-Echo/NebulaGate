@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"syscall"
 	"time"
 	"unsafe"
@@ -98,16 +99,40 @@ func overlayWindowProc(h uintptr, msg uint32, wp, lp uintptr) uintptr {
 func (a *application) hideOverlay() {
 	if h := a.monitor.overlay; h != 0 {
 		a.monitor.overlay = 0
+		a.monitor.paintCells = nil
+		a.monitor.hadTrace = false
 		destroyWindow.Call(h)
 	}
 }
+
+func traceHasWindow(points []ratePoint, now time.Time, seconds int) bool {
+	span := time.Duration(seconds) * time.Second
+	for i := len(points) - 1; i >= 0; i-- {
+		if now.Sub(points[i].at) > span {
+			break
+		}
+		if points[i].value > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *monitorState) frameDue(now time.Time, c monitorConfig) bool {
+	return m.overlay == 0 || m.paintConfig != c || now.Sub(m.painted) >= time.Second/2
+}
+
 func (a *application) updateOverlay() {
 	if a.inSizeMove {
 		return
 	}
 	c := a.monitor.config()
-	if !c.Overlay || a.closing || c.HideHUDInGame && a.monitor.game.Load().busy(time.Now()) {
+	now := time.Now()
+	if !c.Overlay || a.closing || c.HideHUDInGame && a.monitor.game.Load().busy(now) {
 		a.hideOverlay()
+		return
+	}
+	if !a.monitor.frameDue(now, c) {
 		return
 	}
 	defer physicalCoordinates()()
@@ -141,19 +166,33 @@ func (a *application) updateOverlay() {
 	}
 	// Updating the layered window moves and resizes it together. If the move
 	// changes its DPI, measure and redraw at the destination DPI.
-	now := time.Now()
-	red, its := a.monitor.comfy.snapshot(now)
+	var red []ratePoint
+	var its reading
+	if c.Detail >= 2 {
+		red, its = a.monitor.comfy.snapshot(now)
+	} else if c.Detail == 1 {
+		its = a.monitor.comfy.latest(now)
+	}
 	cells := a.monitor.cells(c, its, now)
+	hasTrace := c.Detail >= 2 && (traceHasWindow(a.monitor.text.points, now, c.GraphSeconds) || traceHasWindow(red, now, c.GraphSeconds))
+	dpi, _, _ := getDPIForWindow.Call(h)
+	if !created && a.monitor.paintDPI == dpi && a.monitor.paintConfig == c && a.monitor.paintArea == r && !hasTrace && !a.monitor.hadTrace && slices.Equal(cells, a.monitor.paintCells) {
+		a.monitor.painted = now
+		return
+	}
+	a.monitor.painted, a.monitor.paintConfig = now, c
 	for range 2 {
-		dpi, _, _ := getDPIForWindow.Call(h)
+		a.monitor.paintDPI = dpi
 		if !drawOverlay(h, r, max(96, int(dpi)), c, cells, a.monitor.text.points, red, now) {
 			a.hideOverlay()
 			return
 		}
-		if next, _, _ := getDPIForWindow.Call(h); next == dpi {
+		dpi, _, _ = getDPIForWindow.Call(h)
+		if dpi == a.monitor.paintDPI {
 			break
 		}
 	}
+	a.monitor.paintArea, a.monitor.paintCells, a.monitor.hadTrace = r, cells, hasTrace
 	if created {
 		above := ^uintptr(0) // HWND_TOPMOST
 		if a.gameToast != 0 {
@@ -210,9 +249,7 @@ func stripNumber(v reading, integer bool) string {
 
 func (m *monitorState) cells(c monitorConfig, its reading, now time.Time) []stripCell {
 	s := m.sample
-	if !s.tokenAt.IsZero() && now.Sub(s.tokenAt) > staleRate {
-		s.live = reading{}
-	}
+	s.live = s.freshSpeed(now)
 	cells := make([]stripCell, 0, 13)
 	addSpeed := func(label string, v reading, unit string) {
 		number := missingSpeed
@@ -244,9 +281,9 @@ func (m *monitorState) cells(c monitorConfig, its reading, now time.Time) []stri
 	if c.Detail < 4 {
 		return cells
 	}
-	ram, _ := memoryReading(s.ram, s.ramTotal)
-	vram, _ := memoryReading(s.vram, s.vramTotal)
-	add("VRAM", vram, "%", resourceColors[3], false)
+	ram := memoryPercent(s.ram, s.ramTotal)
+	vram := memoryPercent(s.vram, s.vramTotal)
+	add("VRAM", vram, "%", monitorColor(3, vram), false)
 	add("", s.temperature, "°C", rgb(255, 169, 94), false)
 	add("RAM", ram, "%", resourceColors[1], false)
 	add("R", s.read, "MB/s", resourceColors[4], true)

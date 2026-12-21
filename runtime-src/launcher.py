@@ -1224,10 +1224,13 @@ class GatewayShare:
     def poll(self):
         if self.phase == "waiting_for_model":
             try:
-                target = gateway_target()
+                marker = STATE / "remote-wake-v1"
+                wake = self.private_output is not None and marker.is_file() and marker.read_bytes() == b"on"
+                if not wake:
+                    target = gateway_target()
+                    if target is None or target[0] == self.port:
+                        return
             except (LauncherError, OSError, ValueError, KeyError, TypeError):
-                return
-            if target is None or target[0] == self.port:
                 return
             self.record("starting")
             try:

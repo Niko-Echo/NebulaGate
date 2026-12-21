@@ -74,23 +74,81 @@ func adjustClientRect(bounds *rect, style, dpi uintptr) {
 	user.NewProc("AdjustWindowRectEx").Call(pointer(bounds), style, 0, 0)
 }
 
-func (a *application) statusColor(id int) uintptr {
-	phase := a.model.Phase
-	if id == imageModelStatus {
-		phase = a.imageModel.Phase
+type statusVisual struct {
+	glyph                   string
+	dotColor, mainFG, subFG uintptr
+}
+
+func modelVisual(phase, state string, progress int) statusVisual {
+	blue := rgb(96, 165, 250)
+	if progress > 0 && progress < 100 {
+		return statusVisual{"dot", blue, blue, secondaryColor}
 	}
 	switch phase {
 	case "ready":
-		return greenColor
-	case "starting", "loading", "stopping", "generating", "releasing":
-		return rgb(96, 165, 250)
-	case "standby", "queued":
-		return amberColor
-	case "failed", "unhealthy", "missing":
-		return errorColor
-	default:
-		return secondaryColor
+		return statusVisual{"dot", greenColor, greenColor, textColor}
+	case "failed", "unhealthy", "missing", "error":
+		return statusVisual{"dot", errorColor, errorColor, secondaryColor}
+	case "starting", "loading", "stopping", "generating", "releasing", "queued":
+		return statusVisual{"dot", blue, blue, secondaryColor}
 	}
+	switch state {
+	case "standby":
+		return statusVisual{"ring", blue, secondaryColor, rgb(147, 197, 253)}
+	case "paused_manual", "paused_game", "cooling":
+		return statusVisual{"pause", amberColor, secondaryColor, amberColor}
+	}
+	return statusVisual{"ring", secondaryColor, secondaryColor, secondaryColor}
+}
+
+func (a *application) statusVisual(id int) statusVisual {
+	if id == imageModelStatus {
+		return modelVisual(a.imageModel.Phase, "", 0)
+	}
+	state := ""
+	if !modelLive(a.model.Phase) && a.reason == "" && a.loadView.percent == 0 {
+		state, _ = a.wakeStandby()
+	}
+	return modelVisual(a.model.Phase, state, a.loadView.percent)
+}
+
+func (a *application) drawStatusGlyph(dc uintptr, area rect, v statusVisual) {
+	size := int32(a.px(8))
+	x, y := area.Left, (area.Top+area.Bottom-size)/2
+	switch v.glyph {
+	case "ring":
+		roundBox(dc, rect{x, y, x + size, y + size}, int(size), cardColor, v.dotColor)
+	case "pause":
+		w := int32(a.px(2))
+		for _, left := range []int32{x + 1, x + size - w - 1} {
+			fillColor(dc, rect{left, y, left + w, y + size}, v.dotColor)
+		}
+	default:
+		a.statusDot(dc, area, v.dotColor, 1)
+	}
+}
+
+func drawStatusCaption(dc, hwnd uintptr, area rect, caption string, v statusVisual) {
+	main, sub, split := strings.Cut(caption, " · ")
+	if !split || v.mainFG == v.subFG {
+		drawSingleLine(dc, hwnd, area, caption, v.mainFG, 0)
+		return
+	}
+	font, _, _ := send.Call(hwnd, 0x31, 0, 0)
+	saved, _, _ := saveDC.Call(dc)
+	if font != 0 {
+		selectObject.Call(dc, font)
+	}
+	var bounds rect
+	drawText.Call(dc, str(main), ^uintptr(0), pointer(&bounds), 0x400|0x20|0x800)
+	restoreDC.Call(dc, saved)
+	if bounds.Right <= 0 || bounds.Right >= area.Right-area.Left {
+		drawSingleLine(dc, hwnd, area, caption, v.mainFG, 0)
+		return
+	}
+	drawLineText(dc, font, area, main, v.mainFG, 0)
+	area.Left += bounds.Right
+	drawLineText(dc, font, area, " · "+sub, v.subFG, 0)
 }
 
 func fillColor(dc uintptr, area rect, color uintptr) {
@@ -188,6 +246,10 @@ func (a *application) paintButton(info *drawItem) {
 		base, edge = primaryColor, launcherAccent
 	case filterAll, filterText, filterImage:
 		if id-filterAll == a.filter {
+			base, edge = selectedColor, launcherAccent
+		}
+	case perfLive, perfHistory:
+		if (id == perfHistory) == a.resourceView.long {
 			base, edge = selectedColor, launcherAccent
 		}
 	case removeModel:

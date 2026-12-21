@@ -43,6 +43,7 @@ type imageSupervisor struct {
 	standby        func() (cacheauth.Result, error)
 	handledGame    gameAction
 	pending        *recovery
+	recoveryHeld   atomic.Bool
 	resetDeferred  bool
 	ownedPID       uint32
 	gameBusy       func() bool
@@ -203,6 +204,7 @@ func (s *imageSupervisor) claimAndRun(jobs []imageSummary) {
 		return
 	}
 	s.resetDeferred = false
+	defer slots.activity.begin()()
 	defer func() {
 		if !s.resetDeferred {
 			slots.requests.Unlock()
@@ -304,6 +306,35 @@ func (s *imageSupervisor) runComfySlot(cfg imageConfig, comp *comfyClient, graph
 		}
 		recordEvidence(s.stateDir(), "comfy", "", started, map[string]fieldObservation{"comfy": f})
 	}
+	_, hasFront := frontInputs.Load(job.ID)
+	_, hasRef := referenceInputs.Load(job.ID)
+	if job.LocalEdit {
+		if _, ok := editInputs.Load(job.ID); !ok || hasFront || hasRef || !cfg.portable || job.Workflow != waiID || cfg.checkpoint != "" {
+			return errLocalEdit
+		}
+		if !editEnvironment(cfg) {
+			return errLocalEdit
+		}
+		dir, err := os.MkdirTemp(filepath.Dir(cfg.Output), "ng-inpaint-")
+		if err != nil {
+			return errLocalEdit
+		}
+		cfg.editBase = dir
+		defer os.RemoveAll(dir)
+	}
+	if hasFront || hasRef {
+		job.GuidanceStatus = "降级为文本：需要受管 WAI"
+		if cfg.portable && job.Workflow == waiID && cfg.checkpoint == "" {
+			cfg.ipBase, job.GuidanceStatus = stageAdapter(cfg)
+			if cfg.ipBase != "" {
+				defer func() {
+					if os.RemoveAll(cfg.ipBase) != nil {
+						job.GuidanceStatus += "；临时目录清理失败"
+					}
+				}()
+			}
+		}
+	}
 	kill, err := s.spawn(cfg)
 	if err != nil {
 		recordComfy(err)
@@ -396,6 +427,31 @@ func (s *imageSupervisor) runPrompt(parent context.Context, cfg imageConfig, com
 	}()
 	ctx, cancel := context.WithTimeout(parent, time.Duration(cfg.JobTimeout)*time.Second)
 	defer cancel()
+	if job.ProbeGuidance {
+		job.GuidanceStatus = probeGuidance(ctx, comp)
+	}
+	if cfg.ipBase != "" {
+		job.GuidanceStatus = "降级为文本：引导输入或显存不足"
+		if s.ownedPID != 0 && s.free() >= 10240 {
+			if value, ok := frontInputs.Load(job.ID); ok {
+				job.GuidanceStatus = applyFrontAdapter(ctx, comp, cfg.ipBase, value.(frontInput), graph)
+			} else if value, ok := referenceInputs.Load(job.ID); ok {
+				job.GuidanceStatus = applyReferenceAdapter(ctx, comp, cfg.ipBase, value.(referenceInput), graph)
+			}
+		}
+		if canceled() || ctx.Err() != nil {
+			return errImageComfyCanceled
+		}
+		if s.gameBusy() || slots.waiting.Load() != 0 {
+			return errYieldSlot
+		}
+	}
+	if job.LocalEdit {
+		e, ok := editInputs.Load(job.ID)
+		if !ok || s.ownedPID == 0 || cfg.editBase == "" || !e.(*localEdit).stage(cfg.editBase, graph) || canceled() || ctx.Err() != nil || s.gameBusy() || slots.waiting.Load() != 0 {
+			return errLocalEdit
+		}
+	}
 	watch := s.app.monitor.comfy.watch(ctx, comp, job.ID, graph)
 	defer watch.close()
 	promptID, err := comp.queue(ctx, graph, job.ID)
@@ -412,6 +468,9 @@ func (s *imageSupervisor) runPrompt(parent context.Context, cfg imageConfig, com
 		if done {
 			watch.close()
 			if result.Status == "error" {
+				if job.LocalEdit {
+					return errLocalEdit
+				}
 				if result.Detail != "" {
 					return errors.New(result.Detail)
 				}
@@ -455,6 +514,16 @@ func (s *imageSupervisor) storeImage(cfg imageConfig, comp *comfyClient, ctx con
 	name := job.ID + ext
 	if len(data) == 0 || http.DetectContentType(data) != imageContentTypes[ext] {
 		return errors.New("无效的图像数据")
+	}
+	if job.LocalEdit {
+		e, ok := editInputs.Load(job.ID)
+		if !ok || ext != ".png" || ctx.Err() != nil {
+			return errLocalEdit
+		}
+		data = e.(*localEdit).merge(data)
+		if len(data) == 0 || ctx.Err() != nil {
+			return errLocalEdit
+		}
 	}
 	if err := atomicWrite(filepath.Join(cfg.Output, name), data); err != nil {
 		return fmt.Errorf("写出图目录失败：%w", err)
@@ -553,7 +622,16 @@ func comfyArgs(cfg imageConfig) []string {
 	args := []string{"-s", "-B", filepath.Join(cfg.Root, "main.py"), "--listen", loopback, "--port", strconv.Itoa(cfg.Port), "--disable-auto-launch"}
 	if cfg.portable {
 		reserve := (imageJob{Advanced: cfg.advanced}).advancedValue("comfy")
-		args = append(args, "--base-directory", filepath.Dir(cfg.Output), "--offline", "--disable-all-custom-nodes", "--enable-dynamic-vram", "--reserve-vram", reserve, "--vram-headroom", reserve, "--disable-async-offload", "--disable-pinned-memory", "--preview-method", "none")
+		base := filepath.Dir(cfg.Output)
+		if cfg.editBase != "" {
+			args = append(args, "--models-directory", filepath.Join(base, "models"), "--disable-metadata")
+			base = cfg.editBase
+		}
+		if cfg.ipBase != "" {
+			args = append(args, "--whitelist-custom-nodes", adapterFolder, "--models-directory", filepath.Join(base, "models"))
+			base = cfg.ipBase
+		}
+		args = append(args, "--base-directory", base, "--offline", "--disable-all-custom-nodes", "--enable-dynamic-vram", "--reserve-vram", reserve, "--vram-headroom", reserve, "--disable-async-offload", "--disable-pinned-memory", "--preview-method", "none")
 	}
 	return args
 }

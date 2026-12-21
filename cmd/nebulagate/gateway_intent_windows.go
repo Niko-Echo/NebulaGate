@@ -67,6 +67,10 @@ func (intent gatewayIntent) restore(b backend, port string) (*gatewayChild, erro
 
 func (a *application) applyGatewayStart(child *gatewayChild) {
 	a.child = child
+	a.wake.listener.Store(nil)
+	if !a.closing && a.gatewayIntent.Running && a.gatewayIntent.Share && child != nil && child.local != nil {
+		a.wake.listener.Store(child.local.native)
+	}
 	if child == nil {
 		a.gateway = gatewayPhases("failed", "stopped")
 	} else {
@@ -108,6 +112,13 @@ func (a *application) toggleSharing() {
 
 func (a *application) changeGatewayIntent(next gatewayIntent, startPort string) {
 	child, previous := a.child, a.gatewayIntent
+	if !a.modelActionsAvailable() {
+		return
+	}
+	if child != nil || !next.Running || !next.Share {
+		a.wake.listener.Store(nil)
+		a.wake.change(a.wake.mode())
+	}
 	a.work("正在应用网关设置…", func() (string, error) {
 		dir := a.backend.stateDir()
 		saveErr := next.save(dir)
@@ -127,6 +138,13 @@ func (a *application) changeGatewayIntent(next gatewayIntent, startPort string) 
 		var stopErr error
 		// A failed opt-in must leave the owned local gateway running.
 		if saveErr != nil && next.Running && next.Share {
+			if child != nil && child.local != nil && previous.Running && previous.Share {
+				a.queue(func() {
+					if !a.closing && a.child == child {
+						a.wake.listener.Store(child.local.native)
+					}
+				})
+			}
 			return "", saveErr
 		}
 		if child != nil {

@@ -1,0 +1,26 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>NebulaGate · 主机控制</title>
+<style>body{background:#101116;color:#edf1fa;font:16px system-ui;margin:9vh auto;padding:0 20px;max-width:470px}article{background:#161820;border:1px solid #303547;border-radius:16px;padding:20px}small,p{color:#9ca9be}small{letter-spacing:2px;color:#79ddd0}input,select,button{box-sizing:border-box;border:1px solid #394059;border-radius:9px;background:#202434;color:white;padding:13px;width:100%;font:inherit;margin:6px 0}button{cursor:pointer}footer{display:flex;gap:10px}#load{background:#225ada}#stop{color:#ffafaf}button:disabled{opacity:.4}p{overflow-wrap:anywhere}</style>
+<small>NEBULAGATE / REMOTE</small><h2 id="host">主机控制</h2><article><label>本机独立控制密钥<input type=password id=k autocomplete=off></label><button id=refresh>连接并刷新</button><p id=info>密钥仅在本页使用</p><select aria-label="模型" id=models></select><footer><button disabled id=load>加载</button><button disabled id=stop>卸载</button></footer></article>
+<style>#info{white-space:pre-line;line-height:1.55}progress{width:100%;height:14px;accent-color:#55b4ff}#prog{margin:10px 0;color:#c6dbfa;font-size:14px}#pmeta{line-height:1.6}</style>
+<div id=prog hidden><progress id=fill max=100 aria-label="加载阶段"></progress><div id=pmeta></div></div><button id=resume hidden>恢复自动唤醒</button>
+<script>
+const el=id=>document.getElementById(id);let busy=false,watch=false,fast=false,last=0;
+el('info').after(el('prog'),el('resume'));
+async function run(Action){
+if(busy)return;
+const Model=Action==='status'?'':el('models').value;
+if(Action!=='status'&&!confirm(Action==='resume_wake'?'恢复自动唤醒？':(Action==='load'?'加载 ':'卸载 ')+Model+'？'))return;
+busy=true;el('load').disabled=el('stop').disabled=true;if(!watch||Action!=='status')el('info').textContent='请求中…';
+try{
+let r=await fetch('/control/v1',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+el('k').value.trim(),'Content-Type':'application/json'},body:JSON.stringify({Action,Model})});
+if(!r.ok)throw Error(r.status===401?'密钥无效':'主机忙或操作不可用，请刷新');
+let s=await r.json();watch=s.Host.startsWith('Windows');el('host').textContent=s.Host;el('info').textContent=s.Phase+(s.Running?.length?'\n运行中：'+s.Running.join(' / '):'');
+fast=s.wake_state==='waking';el('prog').hidden=!s.wake_percent;el('resume').hidden=!s.can_resume;
+if(s.wake_percent){el('fill').value=s.wake_percent;el('pmeta').textContent=`${s.wake_stage} · 阶段 ${s.wake_percent}%（非字节） · ${s.wake_elapsed||0}s`+(s.wake_waiting?` · ${s.wake_waiting} 个等待`:'')}
+let m=el('models'),prev=m.value;m.replaceChildren(...s.Models.map(x=>new Option(x,x)));if(s.Models.includes(prev))m.value=prev;
+function update(){el('load').disabled=!s.CanLoad||!m.value;el('stop').disabled=!s.CanUnload||!(s.Running||[]).includes(m.value)}m.onchange=update;update()
+}catch(e){watch=false;el('resume').hidden=el('prog').hidden=true;el('info').textContent=e.message;el('models').onchange=null}finally{busy=false}}
+el('refresh').onclick=()=>run('status');el('load').onclick=()=>run('load');el('stop').onclick=()=>run('unload');
+el('resume').onclick=()=>run('resume_wake');
+el('k').oninput=()=>{watch=false;el('resume').hidden=el('prog').hidden=true};setInterval(()=>{if(watch&&!busy&&!document.hidden&&document.activeElement!==el('models')&&Date.now()-last>=(fast?950:1950)){last=Date.now();run('status')}},1000);</script></html>
+

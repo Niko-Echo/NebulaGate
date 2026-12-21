@@ -104,6 +104,31 @@ func testRoundTwoControls(t *testing.T, a *application, dir string) {
 		}
 	}
 	before := a.monitor.config()
+	click(wakeSwitch)
+	if a.wake.mode() != wakeAuto || !enabled(wakeIdle) {
+		t.Fatal("custom controls unavailable")
+	}
+	send.Call(a.controls[wakeIdle].handle, 0x14e, 2, 0)
+	a.command(wakeIdle, 1)
+	click(wakeManualSwitch)
+	if p, e := loadWakePolicy(a.backend.stateDir()); e != nil || p.Idle != 5 || p.Manual || !p.Game {
+		t.Fatal(p, e)
+	}
+	click(wakeManualSwitch)
+	a.wake.manualUnload()
+	a.updateButtons()
+	click(wakeSwitch)
+	if a.wake.mode() != wakeAuto {
+		t.Fatal("resume advanced the mode")
+	}
+	click(wakeSwitch)
+	if a.wake.mode() != wakeOn || enabled(wakeIdle) {
+		t.Fatal("always on")
+	}
+	click(wakeSwitch)
+	if a.wake.mode() != wakeOff {
+		t.Fatal("always off")
+	}
 	click(gameHUD)
 	click(minimizeTray)
 	click(gameSwitch)

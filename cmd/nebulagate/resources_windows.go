@@ -29,12 +29,14 @@ type resourceSample struct {
 	temperature, power, clock, fan               reading
 	cpuTemperature, cpuPower                     reading
 	cpu, ram, gpu, vram, read, write, live, mean reading
+	diskIO                                       diskMetrics
 	ramTotal, vramTotal                          uint64
 	vramFree                                     uint64
 	gpuState, diskState, volume, diskKey, round  string
 }
 
 type resourceSampler struct {
+	energy   energyMeter
 	hostTime time.Time
 	host     cpuTicks
 	disk     diskSample
@@ -43,13 +45,26 @@ type resourceSampler struct {
 }
 
 func (s *resourceSampler) sample(b backend, selected model) resourceSample {
-	now := time.Now()
-	result := s.hostSample(now)
-	nvidia().sample(&result)
+	return s.sampleParts(b, selected, true, true)
+}
+
+func (s *resourceSampler) sampleParts(b backend, selected model, host, tokens bool) resourceSample {
+	var result resourceSample
+	if host {
+		result = s.hostSample(time.Now())
+		nvidia().sample(&result)
+	}
 	run, state := b.resourceRun()
-	engineModel, round, live, mean := s.tokens.sample(b, run, state)
-	result.round, result.live, result.mean = round, live, mean
-	result.tokenAt, result.output = s.tokens.at, s.tokens.output
+	var engineModel string
+	if tokens {
+		engineModel, result.round, result.live, result.mean = s.tokens.sample(b, run, state)
+		result.tokenAt, result.output = s.tokens.at, s.tokens.output
+	} else if run == s.tokens.run && state.Phase == "ready" {
+		engineModel = s.tokens.model
+	}
+	if !host {
+		return result
+	}
 	path, binding := resourceWeight(run, selected, engineModel)
 	if path != "" {
 		result.weight = filepath.Base(path)
@@ -69,7 +84,7 @@ func (s *resourceSampler) sample(b backend, selected model) resourceSample {
 		if !current.at.IsZero() {
 			result.diskState = ""
 			if s.diskKey == binding+"\x00"+volume {
-				result.read, result.write = diskRates(s.disk, current)
+				result.read, result.write, result.diskIO = diskInterval(s.disk, current)
 			}
 		}
 		s.disk, s.diskKey = current, binding+"\x00"+volume
@@ -93,8 +108,7 @@ func cpuRate(old, current cpuTicks) reading {
 	return measured(100 * float64(kernel+user-idle) / float64(kernel+user))
 }
 
-func (s *resourceSampler) hostSample(now time.Time) resourceSample {
-	var result resourceSample
+func physicalMemory() (total, available uint64) {
 	var memory struct {
 		length, load                               uint32
 		total, available, pageTotal, pageAvailable uint64
@@ -103,12 +117,20 @@ func (s *resourceSampler) hostSample(now time.Time) resourceSample {
 	memory.length = uint32(unsafe.Sizeof(memory))
 	if ok, _, _ := kernel.NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&memory))); ok != 0 &&
 		memory.total > 0 && memory.available <= memory.total {
-		result.ram, result.ramTotal = measured(float64(memory.total-memory.available)), memory.total
+		return memory.total, memory.available
+	}
+	return 0, 0
+}
+
+func (s *resourceSampler) hostSample(now time.Time) resourceSample {
+	var result resourceSample
+	if total, available := physicalMemory(); total != 0 {
+		result.ram, result.ramTotal = measured(float64(total-available)), total
 	}
 	var current cpuTicks // FILETIME is two consecutive DWORDs, little-endian.
 	if ok, _, _ := kernel.NewProc("GetSystemTimes").Call(uintptr(unsafe.Pointer(&current.idle)),
 		uintptr(unsafe.Pointer(&current.kernel)), uintptr(unsafe.Pointer(&current.user))); ok != 0 {
-		if !s.hostTime.IsZero() && now.Sub(s.hostTime) <= 3*resourceInterval {
+		if elapsed := now.Round(0).Sub(s.hostTime); !s.hostTime.IsZero() && elapsed > 0 && elapsed <= monitorGap {
 			result.cpu = cpuRate(s.host, current)
 		}
 		s.hostTime, s.host = now, current
@@ -250,10 +272,12 @@ func weightVolume(path string) (device, label string) {
 }
 
 type diskSample struct {
-	at          time.Time
-	read, write int64
-	device      uint32
-	manager     [8]uint16
+	at                                time.Time
+	read, write                       int64
+	readTime, writeTime               int64
+	readCount, writeCount, queueDepth uint32
+	device                            uint32
+	manager                           [8]uint16
 }
 
 func volumeSample(volume string) diskSample {
@@ -275,15 +299,43 @@ func volumeSample(volume string) diskSample {
 		uintptr(size) < unsafe.Offsetof(data.manager)+unsafe.Sizeof(data.manager) {
 		return diskSample{}
 	}
-	return diskSample{time.Now(), data.read, data.write, data.device, data.manager}
+	return diskSample{
+		at: time.Now(), read: data.read, write: data.write, device: data.device, manager: data.manager,
+		readTime: data.readTime, writeTime: data.writeTime, readCount: data.readCount,
+		writeCount: data.writeCount, queueDepth: data.queueDepth,
+	}
 }
 
 func diskRates(old, current diskSample) (read, write reading) {
-	elapsed := current.at.Sub(old.at)
-	if old.at.IsZero() || current.at.IsZero() || elapsed <= 0 || elapsed > 3*resourceInterval ||
+	read, write, _ = diskInterval(old, current)
+	return
+}
+
+func diskInterval(old, current diskSample) (read, write reading, io diskMetrics) {
+	elapsed := current.at.Round(0).Sub(old.at)
+	if old.at.IsZero() || current.at.IsZero() || elapsed <= 0 || elapsed > monitorGap ||
 		old.device != current.device || old.manager != current.manager {
 		return
 	}
 	scale := elapsed.Seconds() * 1e6
-	return measured(float64(current.read-old.read) / scale), measured(float64(current.write-old.write) / scale)
+	direction := func(bytes0, bytes1, t0, t1 int64, n0, n1 uint32) (rate, ms reading) {
+		// DISK_PERFORMANCE: cumulative bytes and 100 ns ticks. Do not
+		// interpret counter wrap/reset as a very large interval.
+		if bytes0 < 0 || bytes1 < bytes0 || t0 < 0 || t1 < t0 || n1 < n0 {
+			return
+		}
+		rate = measured(float64(bytes1-bytes0) / scale)
+		// A device may expose counts but leave the timer frozen.
+		if n1 > n0 && t1 > t0 {
+			ms = measured(float64(t1-t0) / 10000 / float64(n1-n0))
+		}
+		return
+	}
+	read, io.readMS = direction(old.read, current.read, old.readTime, current.readTime, old.readCount, current.readCount)
+	write, io.writeMS = direction(old.write, current.write, old.writeTime, current.writeTime, old.writeCount, current.writeCount)
+	// QueueDepth is a gauge for the whole volume, not a cumulative count.
+	if read.valid && write.valid {
+		io.queue = measured(float64(current.queueDepth))
+	}
+	return
 }

@@ -128,7 +128,7 @@ func (a *application) syncSoftware(available, prompt bool) {
 	a.enabled(removeRule, available && len(rules(a.monitor.config().Include)) != 0)
 	a.enabled(loginStart, available && a.startupAvailable)
 	i := a.gatewayIntent
-	a.textIfChanged(autoShare, "模型就绪后自动共享："+onOff(i.Share))
+	a.textIfChanged(autoShare, "远程共享："+onOff(i.Share))
 	a.enabled(autoShare, available && a.canToggleSharing())
 	status := phaseLabel(a.gateway.Remote.Phase)
 	switch {

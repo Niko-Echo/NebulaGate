@@ -1,0 +1,6 @@
+id = "nebulagate-wake"
+name = "NebulaGate Wake"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+capabilities = ["network", "secrets"]

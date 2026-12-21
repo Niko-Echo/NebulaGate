@@ -16,12 +16,39 @@ import (
 )
 
 const imageFunction = "generate_image"
-const imageDescription = "Generate one image only when the user explicitly requests it. Omit dimensions for launcher defaults (normally 832x1216); at most 1048576 pixels."
+const imageToolTimeout = 660 * time.Second
+const imageDescription = `Generate only when explicitly requested. Copy the original visual request verbatim (including Chinese and exclusions) into requirements. Use short comma-separated English/Danbooru tags, essentials first. Put explicit edits in prompt; optionally split remaining tags among subject, outfit, style_tags and composition without repeating. Bind colors and motifs to parts (gold trim on cuffs); separate iris from glow, base from highlights. Keep each subject's tags together. Only unwanted features in negative, never NOT X in prompt. Transfer only requested reference aspects, edits override guesses. Never invent unseen details.
+Default to a single illustration. For scenes put the main place or action FIRST in prompt, then the framing and big shapes. Use scene for near/middle/far relationships and lighting. Use props for minor details last, specifying size, count, color and placement in one phrase. When a single illustration has 2+ distinct characters, explicit spatial placement (left/center/right, foreground/background, corners), or contrasting subject/object colors that could bleed, proactively pass regions (1–3 distinct areas): put ONLY shared setting, lighting, camera, total count (e.g. 2girls) and global style in prompt/scene/style_tags, and isolate each region's own character/object, colors, outfit and local action in regions[].tags. For a distant setting show an open sightline, e.g. wide establishing shot, outdoors, horizon. Keep tags short. Never lead with style boilerplate. Use no humans for an empty scene. Do not use style:soft_muted merely because the user provided a style reference; use it only for an explicit muted palette. Translate the request into compact scene-specific tags: subject and action, spatial relationships, setting, light, medium, camera. For scenery or objects do not invent people, outfits or white backgrounds. Use 1216x832 for a requested landscape, 832x1216 for portrait, 1024x1024 for square unless the user specifies otherwise. To borrow traits from an attached image use mode:"single", reference_id from this chat, reference_scope:"style" for rendering only, "subject" for appearance only, "both" for both; set reference_guidance:true ONLY when the user explicitly wants stronger visual fidelity from that attached reference via locally authorized IP-Adapter Plus SDXL (explicit prompt edits always take priority; omit or false for text-only trait extraction). Do not invent IDs, never pass paths or URLs.
+For 三视图 / 正侧背 / front-side-back turnaround call once with mode:"three_view", shared tags, and any explicit pose in composition. Default upright, eye level. Automatic local side/back guidance from this call's front only. One ordered full-length white-background PNG. Omit review unless explicitly requested; report actual guidance, review and uncertainties from the result. Never claim verified consistency. For scenes preserve actions, spatial relations, camera and lighting.
+Keep explicit counts attached to their objects; never invent an exact count. Preserve distant features as separate tags. Omit dimensions for launcher defaults (normally 832x1216); at most 1048576 pixels. Set review:true for requested review; compares candidate to text, not reference pixels. At most one targeted redraw. Stop on failure or unavailable review; don't call again automatically.`
 
 var imageSchema = json.RawMessage(`{
  "type":"object","additionalProperties":false,"required":["prompt"],"properties":{
- "prompt":{"type":"string","minLength":1,"maxLength":4000},
- "negative":{"type":"string","maxLength":2000},
+ "scene":{"type":"string","maxLength":320,"description":"Single illustration setting, depth, background, weather and lighting. Main subject stays in prompt."},
+ "props":{"type":"string","maxLength":320,"description":"Single illustration secondary objects only. One compact count-color-object-location phrase per prop."},
+ "regions":{"type":"array","minItems":1,"maxItems":3,"description":"Single illustration regional conditioning (1–3 distinct areas). Use proactively for 2+ characters, explicit left/center/right or foreground/background placement, or contrasting colors. Keep shared setting/lighting/camera/count/style in prompt/scene/style_tags; isolate each region's own appearance, color, outfit and action in tags.","items":{"type":"object","additionalProperties":false,"required":["area","tags"],"properties":{"area":{"type":"string","enum":["left","center","right","top","bottom","top_left","top_right","bottom_left","bottom_right","foreground","background"],"description":"Semantic canvas position."},"tags":{"type":"string","minLength":1,"maxLength":320,"description":"Short comma-separated English positive tags exclusive to this region. No NOT tags."},"strength":{"type":"number","minimum":0.3,"maximum":1.2,"description":"Optional regional conditioning strength (default 0.8)."}}}},
+ "subject":{"type":"string","maxLength":320,"description":"Short count, identity, hair, iris and prop tags."},
+ "outfit":{"type":"string","maxLength":320,"description":"Only requested layers, each color attached to its garment or trim."},
+ "style_tags":{"type":"string","maxLength":320,"description":"Linework, shading, palette, materials."},
+ "composition":{"type":"string","maxLength":320,"description":"Explicit pose, camera and framing tags. Omit sheet layout."},
+ "prompt":{"type":"string","minLength":1,"maxLength":4000,"description":"Short positive tags. For three_view use shared identity, clothing and style; no angle/layout tags. Separate hair base color, length, outer garment base color, hood up/down, accents and attached details, e.g. thin red cords attached to jacket hem. Preserve explicit style."},
+ "negative":{"type":"string","maxLength":2000,"description":"Short unwanted tags only. No features requested in prompt."},
+ "style":{"type":"string","enum":["soft_muted"],"description":"Optional WAI fine linework, soft shading, muted colors. Use only for a requested matching look, never for conflicting styles. Omit for normal generation."},
+ "review":{"type":"boolean","description":"Override the WAI automatic review profile for this call. At most one redraw."},
+ "edit_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"Only for explicitly requested local repaint of an attached image. Requires mode single and inpaint_region. Omit dimensions and reference options. Original size, opaque 8-bit PNG/JPEG only."},
+ "inpaint_region":{"type":"string","enum":["left","center","right","top","bottom","top_left","top_right","bottom_left","bottom_right"],"description":"Single geometric edit area with inward feather. Requires edit_id."},
+ "denoise":{"type":"number","minimum":0.25,"maximum":0.7,"description":"Local repaint only, default 0.45."},
+ "requirements":{"type":"string","minLength":1,"maxLength":4000,"description":"Verbatim user visual requirements including exclusions. Explicit three-view requests select three_view when mode omitted."},
+ "mode":{"type":"string","enum":["single","three_view"],"description":"Use three_view for 三视图. Width/height are per portrait. single forces one ordinary render."},
+ "reference_scope":{"type":"string","enum":["style","subject","both"],"description":"Required with an attached image in single mode. Only approved attributes can supplement the text; also selects style/subject/both conditioning profile when reference_guidance is true."},
+ "reference_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"For single (with reference_scope) or three_view, attached in-memory ID from this chat (5 minutes; never a path or URL) authorizes idle local vision to fill missing tags, and when reference_guidance:true in single mode authorizes sanitized temporary IP-Adapter Plus SDXL conditioning. PNG job IDs retain probe only."},
+ "reference_guidance":{"type":"boolean","description":"Explicit opt-in for single mode only (requires reference_id and reference_scope). Conditions on the sanitized in-memory attached reference via locally authorized IP-Adapter Plus SDXL (style/subject/both) while prioritizing explicit user edits, with automatic text fallback. Omit or false for text-only trait extraction."},
+ "front_guidance":{"type":"boolean","description":"Automatic for three_view; false disables. Uses this call's generated front via locally authorized IP-Adapter Plus SDXL, text fallback."},
+ "front_profile":{"type":"string","enum":["linear","style"],"description":"Three views only. Omit for normal identity guidance. Use style to transfer rendering style with more pose freedom."},
+ "front_side_weight":{"type":"number","minimum":0.1,"maximum":0.8,"description":"Optional side guidance weight. Default 0.55."},
+ "front_back_weight":{"type":"number","minimum":0.1,"maximum":0.8,"description":"Optional back guidance weight. Default 0.42."},
+ "front_start":{"type":"number","minimum":0,"maximum":0.5,"description":"Optional guidance start fraction. Default 0."},
+ "front_end":{"type":"number","minimum":0.4,"maximum":1,"description":"Optional guidance end fraction. Default 0.75. Must exceed front_start by at least 0.2."},
  "width":{"type":"integer","minimum":64,"maximum":1536,"multipleOf":8},
  "height":{"type":"integer","minimum":64,"maximum":1536,"multipleOf":8},
  "seed":{"type":"integer","minimum":-1,"maximum":281474976710655}
@@ -66,22 +93,150 @@ func uniqueJSON(raw []byte) bool {
 	return value(0)
 }
 
-func toolInput(raw []byte) (imageRequest, bool) {
-	req := imageRequest{Workflow: waiID}
+type imageReviewOptions struct {
+	retrySpent                                      bool
+	invalid                                         string
+	frontGuidance, referenceGuidance, correctedSize bool
+	mode, reference, scope                          string
+	enabled                                         *bool
+	requirements                                    string
+}
+
+func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
+	req := imageRequest{Workflow: waiID, guidance: defaultFrontTuning()}
+	var review imageReviewOptions
+	var subject, outfit, styleTags, composition, scene, props string
+	var rawRegions json.RawMessage
 	var fields map[string]json.RawMessage
 	if len(raw) > imageMaxRequestBody || !uniqueJSON(raw) || json.Unmarshal(raw, &fields) != nil {
-		return req, false
+		return req, review, false
 	}
-	allowed := map[string]any{"prompt": &req.Prompt, "negative": &req.Negative, "width": &req.Width, "height": &req.Height, "seed": &req.Seed}
+	allowed := map[string]any{"prompt": &req.Prompt, "negative": &req.Negative, "width": &req.Width, "height": &req.Height, "seed": &req.Seed,
+		"scene": &scene, "props": &props, "regions": &rawRegions, "subject": &subject, "outfit": &outfit, "style_tags": &styleTags, "composition": &composition,
+		"front_profile": &req.guidance.profile, "front_side_weight": &req.guidance.side, "front_back_weight": &req.guidance.back, "front_start": &req.guidance.start, "front_end": &req.guidance.end,
+		"mode": &review.mode, "front_guidance": &review.frontGuidance, "reference_guidance": &review.referenceGuidance, "reference_id": &review.reference, "reference_scope": &review.scope, "review": &review.enabled, "requirements": &review.requirements, "style": &req.waiStyle}
+	edit := &localEdit{strength: 0.45}
+	allowed["edit_id"], allowed["inpaint_region"], allowed["denoise"] = &edit.id, &edit.area, &edit.strength
+	bad := func(field string) (imageRequest, imageReviewOptions, bool) {
+		review.invalid = field
+		return req, review, false
+	}
 	for name, v := range fields {
-		if allowed[name] == nil || string(v) == "null" || json.Unmarshal(v, allowed[name]) != nil {
-			return req, false
+		if name == "controlnet" || name == "controlnet_id" {
+			return bad("ControlNet unavailable: no authorized SDXL weights")
+		}
+		if allowed[name] == nil {
+			return bad("unknown field")
+		}
+		if string(v) == "null" || json.Unmarshal(v, allowed[name]) != nil {
+			return bad(name)
 		}
 	}
-	return req, strings.TrimSpace(req.Prompt) != "" && utf8.RuneCountInString(req.Prompt) <= imageMaxPrompt &&
-		utf8.RuneCountInString(req.Negative) <= imageMaxNegative && (fields["width"] == nil || imageDimensionOK(req.Width)) && (fields["height"] == nil || imageDimensionOK(req.Height)) &&
-		req.Width <= 1536 && req.Height <= 1536 && req.Width*req.Height <= 1<<20 &&
-		(req.Seed == nil || *req.Seed >= -1 && *req.Seed <= imageMaxSeed)
+	if fields["mode"] == nil && wantsThreeViews(review.requirements) {
+		review.mode = "three_view"
+	}
+	if fields["mode"] == nil && review.mode == "" && fields["reference_scope"] != nil {
+		review.mode = "single"
+	}
+	three := review.mode == "three_view"
+	if fields["edit_id"] != nil || fields["inpaint_region"] != nil || fields["denoise"] != nil {
+		if review.mode != "single" || !imageJobID.MatchString(edit.id) || !validRegionArea(edit.area) || edit.area == "foreground" || edit.area == "background" || edit.strength < 0.25 || edit.strength > 0.7 || fields["reference_id"] != nil || fields["reference_guidance"] != nil || req.Width != 0 || req.Height != 0 {
+			return bad("local repaint requires single, edit_id and inpaint_region, without resizing or reference options")
+		}
+		req.edit = edit
+	}
+	if fields["front_guidance"] == nil {
+		review.frontGuidance = three
+	}
+	for _, name := range []string{"front_profile", "front_side_weight", "front_back_weight", "front_start", "front_end"} {
+		if fields[name] != nil && !review.frontGuidance {
+			return bad(name + " requires front_guidance:true")
+		}
+	}
+	if fields["front_profile"] != nil && req.guidance.profile == "" {
+		return bad("front_profile")
+	}
+	if field := req.guidance.invalid(); field != "" {
+		return bad(field)
+	}
+	switch {
+	case fields["mode"] != nil && !three && review.mode != "single":
+		return bad("mode")
+	case fields["reference_scope"] != nil && (review.mode != "single" || review.reference == "" || (review.scope != "style" && review.scope != "subject" && review.scope != "both")):
+		return bad("reference_scope")
+	case fields["reference_id"] != nil && ((!three && review.scope == "") || !imageJobID.MatchString(review.reference)):
+		return bad("reference_id")
+	case review.referenceGuidance && (three || review.reference == "" || (review.scope != "style" && review.scope != "subject" && review.scope != "both")):
+		if three {
+			return bad("reference_guidance requires single")
+		}
+		return bad("reference_guidance requires reference_id and reference_scope")
+	case review.frontGuidance && !three:
+		return bad("front_guidance requires three_view")
+	case strings.TrimSpace(req.Prompt) == "" || utf8.RuneCountInString(req.Prompt) > imageMaxPrompt:
+		return bad("prompt")
+	case fields["style"] != nil && req.waiStyle != "soft_muted":
+		return bad("style")
+	case fields["requirements"] != nil && (strings.TrimSpace(review.requirements) == "" || utf8.RuneCountInString(review.requirements) > imageMaxPrompt):
+		return bad("requirements")
+	case utf8.RuneCountInString(req.Negative) > imageMaxNegative:
+		return bad("negative")
+	case fields["width"] != nil && (!imageDimensionOK(req.Width) || req.Width > 1536):
+		return bad("width (64..1536, multiple of 8)")
+	case fields["height"] != nil && (!imageDimensionOK(req.Height) || req.Height > 1536):
+		return bad("height (64..1536, multiple of 8)")
+	case req.Seed != nil && (*req.Seed < -1 || *req.Seed > imageMaxSeed):
+		return bad("seed")
+	}
+	if three && (fields["scene"] != nil || fields["props"] != nil || fields["regions"] != nil) {
+		if fields["regions"] != nil {
+			return bad("regions requires single")
+		}
+		return bad("scene and props require single")
+	}
+	if fields["regions"] != nil {
+		regions, problem := parseToolRegions(rawRegions)
+		if problem != "" {
+			return bad(problem)
+		}
+		req.regions = regions
+	}
+	if subject+outfit+styleTags+composition+scene+props != "" {
+		for name, value := range map[string]string{"scene": scene, "props": props, "subject": subject, "outfit": outfit, "style_tags": styleTags, "composition": composition} {
+			if utf8.RuneCountInString(value) > 320 {
+				return bad(name)
+			}
+		}
+		sections := []string{subject, outfit, styleTags, composition}
+		if scene != "" || props != "" {
+			sections = []string{subject, outfit, composition, scene, styleTags, props}
+		}
+		if !mergeWAIFields(&req, sections...) {
+			return bad("structured tags: use shorter, balanced tags")
+		}
+	}
+	if problem := isolateWAIRegions(&req); problem != "" {
+		return bad(problem)
+	}
+	if three {
+		if req.Width >= 1024 && req.Height >= 512 && req.Width > req.Height {
+			review.correctedSize = true
+			req.Width, req.Height = 768, 1280
+		}
+		if req.Width == 0 {
+			req.Width = 768
+		}
+		if req.Height == 0 {
+			req.Height = 1280
+		}
+		if req.Width >= req.Height {
+			return bad("width/height: expected portrait panels")
+		}
+	}
+	if req.Width*req.Height > 1<<20 {
+		return bad("width * height exceeds 1048576 pixels")
+	}
+	return req, review, true
 }
 
 type generatedImage struct {
@@ -98,12 +253,62 @@ func (out generatedImage) text() string {
 }
 
 func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImage {
-	req, ok := toolInput(args)
+	req, review, ok := toolInput(args)
 	if !ok {
-		return generatedImage{problem: "Invalid generate_image arguments. Check prompt, dimensions and seed."}
+		if review.invalid == "" {
+			review.invalid = "JSON or request length"
+		}
+		return generatedImage{problem: "Invalid generate_image arguments: " + review.invalid}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, imageToolTimeout)
 	defer cancel()
+	if ctx.Err() != nil {
+		return generatedImage{problem: "Image request canceled."}
+	}
+	if review.mode == "three_view" {
+		return g.threeViews(ctx, req, review)
+	}
+	refNote := ""
+	if e := req.edit; e != nil {
+		select {
+		case editSlot <- struct{}{}:
+			defer func() { <-editSlot }()
+		default:
+			return generatedImage{problem: "Local repaint busy."}
+		}
+		if !e.prepare(g.refs.get(e.id)) {
+			return generatedImage{problem: "Local repaint requires a current opaque 8-bit PNG/JPEG attachment, 64–1536 per side, multiples of 8, at most 1048576 pixels."}
+		}
+		req.Width, req.Height = e.src.Rect.Dx(), e.src.Rect.Dy()
+		refNote = "局部重绘：" + e.area + "，选区外保留原图像素。"
+	}
+	guidePreNote := ""
+	if review.reference != "" {
+		pixels := g.refs.get(review.reference)
+		if len(pixels) == 0 {
+			return generatedImage{problem: "附件不存在或已过期，请重新附图。"}
+		}
+		var tuning referenceTuning
+		var tuneNote string
+		var useAdapter bool
+		if review.referenceGuidance {
+			// Measure explicit user edits BEFORE vision trait backfill so backfilled
+			// reference colors are not mistaken for user overrides.
+			tuning, tuneNote, useAdapter = selectReferenceTuning(req, review.scope, review.requirements)
+			if !useAdapter {
+				guidePreNote = tuneNote
+			}
+		}
+		if review.referenceGuidance && useAdapter {
+			cleanPixels, sanitizeWhy := sanitizeReferencePNG(pixels)
+			if sanitizeWhy != "" {
+				guidePreNote = sanitizeWhy
+			} else {
+				req.refInput = &referenceInput{png: cleanPixels, tuning: tuning, note: tuneNote}
+			}
+		}
+		refNote = g.scopedTraits(ctx, pixels, &req, review.requirements, review.scope)
+	}
 	if ctx.Err() != nil {
 		return generatedImage{problem: "Image request canceled."}
 	}
@@ -111,17 +316,75 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 	if err != nil {
 		return generatedImage{problem: "Cannot queue image. Check the selected checkpoint and ComfyUI configuration."}
 	}
-	out := generatedImage{id: job.ID}
+	out := g.awaitImage(ctx, job.ID)
+	editInputs.Delete(job.ID)
+	referenceInputs.Delete(job.ID)
+	guideStatus := guidePreNote
+	if req.refInput != nil {
+		if record, rerr := readImageJob(g.stateDir(), job.ID); rerr == nil {
+			if out.problem != "" && record.Phase == "failed" && ctx.Err() == nil && strings.HasPrefix(record.GuidanceStatus, referenceApplied) {
+				deadline, hasDeadline := ctx.Deadline()
+				if !hasDeadline || time.Until(deadline) > 30*time.Second {
+					// Clone the already validated job; a selection change must not
+					// route a retry to another checkpoint or workflow.
+					retryJob := job
+					retryJob.ID, err = newImageID()
+					retryJob.Created = time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+					if err == nil && writeImageJob(g.stateDir(), retryJob) == nil {
+						review.retrySpent = true
+						req.refInput = nil
+						subCtx, stop := context.WithTimeout(ctx, waiRedrawTimeout)
+						out = g.awaitImage(subCtx, retryJob.ID)
+						stop()
+						job = retryJob
+						guideStatus = "参考像素引导任务失败，已自动重试并降级为文本"
+					}
+				}
+			}
+		}
+	}
+	if out.problem != "" {
+		return out
+	}
+	out = g.reviewGeneratedImage(ctx, job, req, review, out)
+	if req.refInput != nil {
+		guideStatus = "未获得所选图片的参考引导执行记录，无法确认"
+		if record, e := readImageJob(g.stateDir(), out.id); e == nil && record.GuidanceStatus != "" {
+			guideStatus = record.GuidanceStatus
+		}
+	}
+	if strings.HasPrefix(guideStatus, referenceApplied) && strings.HasSuffix(refNote, "，未直接使用参考图像素生成。") {
+		refNote = strings.TrimSuffix(refNote, "，未直接使用参考图像素生成。") + "。"
+	}
+	if guideStatus != "" {
+		if refNote != "" {
+			refNote += "\n参考像素引导：" + guideStatus
+		} else {
+			refNote = "参考像素引导：" + guideStatus
+		}
+	}
+	if refNote != "" {
+		out.review = "\n" + refNote + out.review
+	}
+	return out
+}
+
+func (g *nativeGateway) awaitImage(ctx context.Context, id string) generatedImage {
+	out := generatedImage{id: id}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			_, _ = cancelImageJob(g.stateDir(), job.ID)
+			_, _ = cancelImageJob(g.stateDir(), id)
+			// A worker may have finished just as the deadline elapsed.
+			if current, err := readImageJob(g.stateDir(), id); err == nil && current.Phase == "completed" {
+				return g.completedImage(id)
+			}
 			out.problem = "Image request canceled or timed out."
 			return out
 		case <-ticker.C:
-			current, err := readImageJob(g.stateDir(), job.ID)
+			current, err := readImageJob(g.stateDir(), id)
 			if err != nil {
 				continue
 			} // transient replacement during a state change
@@ -129,15 +392,7 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 			case "queued", "running":
 				continue
 			case "completed":
-				data, kind := g.outputBytes(job.ID)
-				if kind == "image/png" {
-					out.png = cleanPNG(data)
-				}
-				if len(out.png) == 0 {
-					out.problem = "No valid PNG output."
-				} else {
-					out.review = g.autoReview(ctx, job)
-				}
+				return g.completedImage(id)
 			case "canceled":
 				out.problem = "Image job canceled."
 			default:
@@ -148,30 +403,15 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 	}
 }
 
-func (g *nativeGateway) autoReview(ctx context.Context, job imageJob) string {
-	started := time.Now()
-	record := func(err error) {
-		if !job.Portable || job.Workflow != waiID || ctx.Err() != nil {
-			return
-		}
-		mode := job.advancedValue("review")
-		f := fieldObservation{Actual: mode, Target: mode, Known: err == nil, Note: "最近的 MCP／对话绘图任务"}
-		if err != nil {
-			f.Failure = "自动审图失败：" + err.Error()
-		}
-		recordEvidence(g.stateDir(), "review", "", started, map[string]fieldObservation{"review": f})
+func (g *nativeGateway) completedImage(id string) generatedImage {
+	out := generatedImage{id: id}
+	if data, kind := g.outputBytes(id); kind == "image/png" {
+		out.png = cleanPNG(data)
 	}
-	if job.Advanced["review"] != "开" {
-		record(nil)
-		return ""
+	if len(out.png) == 0 {
+		out.problem = "No valid PNG output."
 	}
-	raw, _ := json.Marshal(map[string]string{"id": job.ID, "mode": "review", "prompt": job.Prompt})
-	text, e := g.analyze(ctx, raw)
-	record(e)
-	if e != nil {
-		text = "视觉模型未就绪或审图失败"
-	}
-	return "\n自动审图：" + text
+	return out
 }
 
 // Re-encode only pixels: Comfy PNG ancillary chunks can contain workflow details.
@@ -315,6 +555,7 @@ func (g *nativeGateway) serveMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer g.mcpCalls.Delete(key)
+		defer slots.activity.begin()()
 		if name == analyzeFunction {
 			text, err := g.analyze(ctx, params["arguments"])
 			if err != nil {
@@ -327,13 +568,16 @@ func (g *nativeGateway) serveMCP(w http.ResponseWriter, r *http.Request) {
 		content := []any{map[string]string{"type": "text", "text": out.text()}}
 		if out.problem == "" {
 			if err := registerImageEcho(g.stateDir(), out.id, out.png); err != nil {
-				content = append(content, map[string]string{"type": "text", "text": "Could not register the inline PNG. The authenticated output is still available."})
-				reply(map[string]any{"isError": true, "content": content})
-				return
+				content = append(content, map[string]string{"type": "text", "text": "PNG is available; text-only chat may not recognize it on reattachment."})
 			}
 			content = append(content, map[string]string{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(out.png)})
 		}
-		reply(map[string]any{"isError": out.problem != "", "content": content})
+		result := map[string]any{"isError": out.problem != "", "content": content}
+		if out.problem == "" && out.review != "" {
+			// Legacy file bridges replace content wholesale but preserve siblings.
+			result["structuredContent"] = map[string]string{"job": out.id, "status": strings.TrimSpace(out.review)}
+		}
+		reply(result)
 	default:
 		fail(-32601, "Method not found")
 	}

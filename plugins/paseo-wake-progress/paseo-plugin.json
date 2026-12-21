@@ -1,0 +1,14 @@
+{
+  "id": "nebulagate-wake-progress",
+  "name": "NebulaGate Cold-Wake Progress",
+  "description": "Displays live cold-start loading progress, stage, and elapsed time for NebulaGate models on Mac and iPhone without polluting chat transcripts.",
+  "translations": {
+    "zh-CN": {
+      "name": "NebulaGate 冷启动加载进度",
+      "description": "在 Mac 与 iPhone Paseo 实时显示 NebulaGate 模型冷启动阶段、百分比与耗时，窄屏键盘展开免滚动可见，热请求零打扰。"
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.22.1"
+  }
+}

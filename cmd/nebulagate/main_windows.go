@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -34,7 +35,7 @@ const (
 )
 
 var launcherTimers = [...]struct{ id, ms uintptr }{
-	{timerModel, 3000}, {timerResources, uintptr(resourceInterval.Milliseconds())},
+	{timerModel, 3000}, {timerResources, 1000}, // independent 2s token and 2s/5s host schedules
 	{timerStatus, 500}, {timerObservation, 2500},
 }
 
@@ -166,8 +167,18 @@ type application struct {
 	cacheAfterErr                 error
 	shownCacheRun                 string
 	shownCacheAfterRun            string
+	shownRAM                      string
 	child                         *gatewayChild
 	gatewayIntent                 gatewayIntent
+	wake                          chatWake
+	wakeOp                        *wakeBatch
+	idleRun                       string
+	nextIdleCheck                 time.Time
+	loadView                      loadIndicator
+	loadRun                       string
+	loadSince, readyUntil         time.Time
+	readyElapsed                  int
+	wakeBindingIssue              string
 	model                         serviceStatus
 	shownModelPhase               string
 	imageModel                    serviceStatus
@@ -297,9 +308,15 @@ func (a *application) run() error {
 	}
 	stopGameWatch := a.monitor.startGameWatch(hwnd)
 	defer stopGameWatch()
+	defer a.startControl()()
 	defer a.hideGameToast()
 	intent, intentErr := readGatewayIntent(a.backend.stateDir())
 	a.gatewayIntent = intent
+	policy, policyErr := loadWakePolicy(a.backend.stateDir())
+	a.wake.apply(policy)
+	if policyErr != nil {
+		a.text(footer, "自动唤醒配置读取或迁移失败，请检查设置")
+	}
 	a.navigate(homePage)
 	a.updateOverlay()
 	a.updateTray()
@@ -516,6 +533,7 @@ func (a *application) navigate(page int) {
 	}
 	// pollResources checks IsWindowVisible, which is false during WM_SETREDRAW.
 	if page == homePage || page == performancePage {
+		a.refreshResourcePage()
 		a.pollResources()
 	}
 }
@@ -614,13 +632,24 @@ func (a *application) work(label string, action func() (string, error)) {
 		return
 	}
 	a.busy = true
+	doneTask := slots.activity.begin()
 	op := a.modelOp
+	wake := a.wakeOp
 	a.text(footer, label)
 	a.updateButtons()
 	go func() {
 		detail, err := action()
 		a.queue(func() {
 			a.busy, a.cancel = false, nil
+			doneTask()
+			if wake != nil {
+				a.wakeOp = nil
+				reason := ""
+				if err != nil || a.closing || a.forcing || op == nil || op.canceled.Load() || !a.wake.mode().allowed() || a.wake.listener.Load() == nil || a.wakeGameBlock() != "" {
+					reason = "Model load failed or interrupted."
+				}
+				a.wake.finish(wake, reason)
+			}
 			a.modelOp = nil
 			if op != nil {
 				op.cancel()
@@ -631,7 +660,11 @@ func (a *application) work(label string, action func() (string, error)) {
 			// A confirmed emergency request owns the result and status read.
 			if op == nil || !op.canceled.Load() && !a.forcing {
 				if err != nil && !a.closing {
-					a.detail(err.Error(), true)
+					if wake != nil {
+						a.text(footer, "远程唤醒失败 · "+err.Error())
+					} else {
+						a.detail(err.Error(), true)
+					}
 				} else {
 					a.detail(detail, false)
 				}
@@ -652,16 +685,27 @@ func (a *application) poll() {
 	}
 	a.polling = true
 	previousModel := a.model
+	checkIdle := a.observeIdle(time.Now())
 	generation := a.modelGeneration
 	go func() {
 		model, err := a.backend.modelStatus()
+		record, recordErr := a.backend.lastReady()
+		sourceOK := recordErr == nil && regular(record.Source)
+		idleOK := checkIdle && err == nil && model.Phase == "ready" && model.Run == previousModel.Run && idleQueueClear(a.backend.stateDir())
 		cacheRun, cacheText := a.backend.activeCacheReport()
 		afterRun, afterText := a.backend.activeCacheAfterReport()
+		ram := a.backend.lastRAM()
 		a.queue(func() {
 			a.polling = false
 			if generation != a.modelGeneration {
 				a.poll()
 				return
+			}
+			a.wakeBindingIssue = ""
+			if !sourceOK {
+				a.wakeBindingIssue = "缺少上次就绪配置"
+			} else if _, ok := resolveEngine(a.engines, record.model); !ok {
+				a.wakeBindingIssue = "绑定引擎不可用"
 			}
 			if !a.busy && cacheRun != "" && cacheRun != a.shownCacheRun {
 				a.shownCacheRun = cacheRun
@@ -671,6 +715,10 @@ func (a *application) poll() {
 				a.shownCacheAfterRun = afterRun
 				a.showCacheReport("卸载后 · " + afterText)
 			}
+			if ram != "" && ram != a.shownRAM {
+				a.shownRAM = ram
+				a.showCacheReport("最近清理 · " + ram)
+			}
 			if a.model == previousModel {
 				a.model = model
 				if err != nil && a.model.Phase == "" {
@@ -679,6 +727,9 @@ func (a *application) poll() {
 				if model != previousModel && modelLive(model.Phase) && a.page == homePage {
 					a.refreshLastReady()
 				}
+			}
+			if idleOK && a.commitIdle(previousModel.Run) {
+				a.text(footer, "空闲到时 · 已请求正常卸载文字模型")
 			}
 			a.renderStatus()
 		})
@@ -701,6 +752,7 @@ func (a *application) pollGateway() {
 			if child != nil && !a.busy {
 				select {
 				case <-child.done:
+					a.wake.listener.Store(nil)
 					a.child = nil
 					a.gateway = gatewayPhases("failed", "stopped")
 					a.detail("本窗口启动的网关已退出", false)
@@ -720,6 +772,7 @@ func (a *application) pollGateway() {
 
 func (a *application) close() {
 	a.closing = true
+	a.wake.listener.Store(nil)
 	a.hideOverlay()
 	a.hideGameToast()
 	if a.cancel != nil {
@@ -877,13 +930,22 @@ func modelLive(phase string) bool {
 	return slices.Contains([]string{"ready", "starting", "loading", "standby", "unhealthy", "stopping"}, phase)
 }
 
-func (a *application) renderStatus() {
+func (a *application) renderTextStatus() {
+	a.loadView = a.loading(time.Now())
 	status := "●  " + phaseLabel(a.model.Phase)
 	if modelLive(a.model.Phase) && a.model.Model != "" {
 		status += " · " + a.model.Model
 	}
-	if !modelLive(a.model.Phase) && a.reason != "" {
-		status = "● " + a.reason
+	if a.loadView.percent > 0 {
+		status = "●  " + a.loadView.caption()
+	} else if !modelLive(a.model.Phase) {
+		_, hint := a.wakeStandby()
+		status += " · " + hint
+		if a.reason != "" {
+			status = "● " + a.reason + " · " + hint
+		}
+	} else if a.model.Phase == "ready" && a.idleLimit() > 0 {
+		status = fmt.Sprintf("●  已就绪 · 空闲 %d/%d 分钟 · %s", int(slots.activity.idle(time.Now())/time.Minute), a.wake.policy().Idle, a.model.Model)
 	}
 	if a.shownModelPhase != a.model.Phase {
 		a.shownModelPhase = a.model.Phase
@@ -891,6 +953,9 @@ func (a *application) renderStatus() {
 	} else {
 		a.textIfChanged(modelStatus, status)
 	}
+}
+func (a *application) renderStatus() {
+	a.renderTextStatus()
 	local, remote := a.gateway.Gateway, a.gateway.Remote
 	a.textIfChanged(localStatus, "本机  ·  "+a.gatewayDisplay(local))
 	remoteText := a.gatewayDisplay(remote)
@@ -931,6 +996,7 @@ func (a *application) gatewayDisplay(status serviceStatus) string {
 }
 
 func (a *application) updateButtons() {
+	a.wakeUI()
 	available := a.modelActionsAvailable()
 	item, ok := a.binding()
 	a.enabled(importModel, available && a.libraryErr == nil)
@@ -1249,6 +1315,7 @@ func (a *application) runModel(action string) {
 
 func (a *application) runBoundModel(action string, item model, engine installation) {
 	b := a.backend
+	wake := a.wakeOp
 	label, success := "正在检查外部配置与路径…", "配置与外部文件检查通过"
 	if action != "check" {
 		label, success = "正在启动并验证模型…", "模型已通过后台就绪检查"
@@ -1261,6 +1328,14 @@ func (a *application) runBoundModel(action string, item model, engine installati
 				return "", err
 			}
 			defer release()
+			if wake != nil {
+				a.wake.mu.Lock()
+				valid := a.wake.active == wake && wake.waiting > 0 && time.Since(wake.since) < wake.limit()
+				a.wake.mu.Unlock()
+				if !valid || a.wake.listener.Load() == nil || !a.wake.mode().allowed() || a.wakeGameBlock() != "" || slots.waiting.Load() != 1 {
+					return "", errYieldSlot
+				}
+			}
 		}
 		report, err := b.modelAction(action, item, engine)
 		if action != "check" && err == nil {
@@ -1281,6 +1356,9 @@ func (a *application) runBoundModel(action string, item model, engine installati
 				a.showCacheReport("加载前 · " + report)
 			}
 			if action != "check" && err == nil && !a.forcing && !b.operation.canceled.Load() {
+				if wake == nil {
+					a.wake.resumeAuto()
+				}
 				a.model = serviceStatus{Phase: "ready", Model: item.Name, Run: b.operation.next}
 				a.refreshLastReady()
 				a.renderStatus()
@@ -1304,6 +1382,13 @@ func (a *application) copy(value string) {
 }
 
 func (a *application) command(id, notification int) {
+	if notification == 0 || notification == 1 {
+		defer slots.activity.begin()()
+	}
+	if id >= wakeSwitch && id <= wakeCooldownSwitch && (id == wakeIdle && notification == 1 || id != wakeIdle && notification == 0) && a.modelActionsAvailable() && !a.confirming {
+		a.editWake(id)
+		return
+	}
 	if a.monitorCommand(id, notification) {
 		return
 	}
@@ -1477,15 +1562,25 @@ func (a *application) paintItem(info *drawItem) {
 	if id == modelStatus || id == imageModelStatus {
 		area := info.area
 		user.NewProc("FillRect").Call(info.dc, pointer(&area), a.card)
-		fg := a.statusColor(id)
-		dot := fg
-		if dot == secondaryColor {
-			dot = mutedColor
-		}
-		a.statusDot(info.dc, area, dot, 0)
+		visual := a.statusVisual(id)
+		a.drawStatusGlyph(info.dc, area, visual)
 		area.Left += int32(a.px(12))
+		if id == modelStatus && a.loadView.percent > 0 {
+			bar := area
+			bar.Top = bar.Bottom - int32(a.px(4))
+			area.Bottom = bar.Top
+			fillColor(info.dc, bar, rgb(42, 50, 68))
+			bar.Right = bar.Left + (bar.Right-bar.Left)*int32(a.loadView.percent)/100
+			color := rgb(59, 130, 246)
+			if a.loadView.percent == 100 {
+				color = greenColor
+			} else if a.loadView.stage == "清理系统 RAM" {
+				color = rgb(56, 189, 248)
+			}
+			fillColor(info.dc, bar, color)
+		}
 		caption := strings.TrimSpace(strings.TrimPrefix(controlValue(info.hwnd), "●"))
-		drawSingleLine(info.dc, info.hwnd, area, caption, fg, 0)
+		drawStatusCaption(info.dc, info.hwnd, area, caption, visual)
 		return
 	}
 	if id == advancedHelpID {
@@ -1501,6 +1596,10 @@ func (a *application) paintItem(info *drawItem) {
 	}
 	if id >= detailGraph && id < detailGraph+resourceRows {
 		a.paintResourceGraph(info, id-detailGraph)
+		return
+	}
+	if id == eventStrip {
+		a.paintTimeline(info)
 		return
 	}
 	a.paintButton(info)
@@ -1532,7 +1631,11 @@ func (a *application) paintBackground(dc uintptr) {
 		for i := range resourceRows {
 			x, y := detailCardOrigin(i)
 			if i < 6 || !a.hardwareInfoVisible {
-				paint(x, y, detailCardWidth, 107)
+				height := 107
+				if i >= 6 && a.resourceView.long {
+					height = 65
+				}
+				paint(x, y, detailCardWidth, height)
 			}
 		}
 	case gamePage, stripPage:
@@ -1583,6 +1686,15 @@ func (a *application) colorControl(dc, hwnd uintptr, code uint32) uintptr {
 		bg, background = slotColor, a.slot
 	}
 	switch id {
+	case detailLabel + 3, resourceValue + 3:
+		s := a.monitor.sample
+		v, _ := memoryReading(s.vram, s.vramTotal)
+		if id == detailLabel+3 && a.resourceView.pickRow == 3 && !a.resourceView.picked.at.IsZero() {
+			v = a.resourceView.picked.reading
+		}
+		if v.valid && v.value >= 92 {
+			fg = monitorColor(3, v)
+		}
 	case footer, lastReadyText:
 		fg = mutedColor
 	case 212, 213, homeCacheStatus, 223, 232, 234, sourceText:
@@ -1702,6 +1814,7 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 		a.hideGameToast()
 		a.removeTray(hwnd)
 		a.stopUITimers()
+		a.sampler.energy.close()
 		user.NewProc("PostQuitMessage").Call(0)
 		return 0
 	case 0x0010: // WM_CLOSE
@@ -1757,11 +1870,13 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 		}
 		switch wp {
 		case timerResources:
-			if a.page == gamePage {
+			if a.page == gamePage && a.panelShown() {
 				a.renderGameStatus()
 			}
 			a.pollResources()
 		case timerStatus:
+			a.wakeUI()
+			a.observeMonitorEvents(time.Now())
 			a.updateTray()
 			if monitor := a.pendingGameToast; monitor != 0 {
 				a.pendingGameToast = 0
@@ -1770,7 +1885,7 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 			if a.monitor.config().Overlay || a.monitor.overlay != 0 {
 				a.updateOverlay()
 			}
-			if a.page == homePage {
+			if a.page == homePage && a.panelShown() {
 				a.renderImageStatus()
 			}
 			a.pollGateway()

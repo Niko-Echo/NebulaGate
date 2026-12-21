@@ -17,6 +17,7 @@ import (
 // The UI owns one manual operation. next is reserved before waiting for
 // streams, validation or a detached supervisor; a reload has both IDs.
 type modelOperation struct {
+	since          time.Time
 	previous, next string
 	canceled       atomic.Bool
 	ctx            context.Context
@@ -30,7 +31,7 @@ func newRunID() string {
 }
 
 func (a *application) beginModel(load bool) *modelOperation {
-	op := &modelOperation{}
+	op := &modelOperation{since: time.Now()}
 	op.ctx, op.cancel = context.WithCancel(context.Background())
 	if modelLive(a.model.Phase) {
 		op.previous = a.model.Run
@@ -98,6 +99,7 @@ func (a *application) unload() {
 	if a.busy || !modelLive(a.model.Phase) {
 		return
 	}
+	a.wake.manualUnload()
 	op := a.beginModel(false)
 	a.work("正在卸载预览模型…", func() (string, error) {
 		release, err := op.acquire()
@@ -319,6 +321,8 @@ func (a *application) confirmForce() {
 		return
 	}
 	a.forcing = true
+	a.wake.manualUnload()
+	slots.epoch.Add(1)
 	a.updateButtons()
 	a.text(footer, "正在强制卸载…")
 	slots.waiting.Add(1)

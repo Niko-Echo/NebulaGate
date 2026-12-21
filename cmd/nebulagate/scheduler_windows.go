@@ -21,6 +21,7 @@ import (
 // The preview is single-instance. Both gateway modes and even a replacement
 // listener share this admission gate. Never wait for an image inside a stream.
 type modelSlots struct {
+	activity taskClock
 	owner    sync.Mutex
 	requests sync.RWMutex
 	draining atomic.Bool
@@ -316,6 +317,7 @@ func (s *imageSupervisor) schedule() {
 		return
 	}
 	defer slots.owner.Unlock()
+	defer func() { s.recoveryHeld.Store(s.pending != nil) }()
 	gaming := s.gameBusy()
 	if s.pending != nil && s.pending.snap.epoch != slots.epoch.Load() {
 		s.pending = nil
@@ -349,6 +351,7 @@ func (s *imageSupervisor) schedule() {
 		}
 		s.pending = nil
 		if p.stopped {
+			defer slots.activity.begin()()
 			job := &imageJob{}
 			s.restoreModel(p.snap, true, job)
 			if job.Restored {

@@ -31,6 +31,9 @@ var tcpTable = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpT
 // Check the accepted connection, not just the listening port, before sending
 // any prompt or /free. A competing process can win the ephemeral bind race.
 func comfyConnection(pid uint32, port, peer int) bool {
+	return pid != 0 && loopbackOwner(port, peer) == pid
+}
+func loopbackOwner(port, peer int) uint32 {
 	var size uint32 = 16 << 10
 	for attempt := 0; attempt < 3 && size <= 8<<20; attempt++ {
 		buf := make([]byte, size)
@@ -39,20 +42,20 @@ func comfyConnection(pid uint32, port, peer int) bool {
 			continue
 		}
 		if code != 0 || len(buf) < 4 {
-			return false
+			return 0
 		}
 		count := binary.LittleEndian.Uint32(buf)
 		buf = buf[4:]
 		for ; count > 0 && len(buf) >= 24; count-- {
 			if binary.LittleEndian.Uint32(buf[4:]) == 0x0100007f && int(binary.BigEndian.Uint16(buf[8:])) == port &&
-				int(binary.BigEndian.Uint16(buf[16:])) == peer && binary.LittleEndian.Uint32(buf[20:]) == pid {
-				return true
+				int(binary.BigEndian.Uint16(buf[16:])) == peer && binary.LittleEndian.Uint32(buf[12:]) == 0x0100007f && binary.LittleEndian.Uint32(buf) == 5 {
+				return binary.LittleEndian.Uint32(buf[20:])
 			}
 			buf = buf[24:]
 		}
 		break
 	}
-	return false
+	return 0
 }
 
 func ownedTransport(pid uint32, port int) *http.Transport {

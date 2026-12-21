@@ -9,6 +9,24 @@ import (
 )
 
 func TestModelTrayState(t *testing.T) {
+	now := time.Now()
+	s := resourceSample{vram: measured(12 << 30), vramTotal: 16 << 30, tokenAt: now, live: measured(64.2)}
+	m := monitorState{sample: s}
+	if got, want := m.trayValues(now).summary(trayReady), "NebulaGate · 模型就绪 · 显存 75.0% · 实时 64.2 tok/s"; got != want {
+		t.Fatalf("traySummary = %q, want %q", got, want)
+	}
+	later := now.Add(staleRate + time.Second)
+	m.comfy.add(later, 2.4)
+	if got, want := m.trayValues(later).summary(trayReady), "NebulaGate · 模型就绪 · 显存 75.0% · 实时 2.4 it/s"; got != want {
+		t.Fatalf("traySummary image fallback = %q, want %q", got, want)
+	}
+	m.sample = resourceSample{}
+	if got, want := m.trayValues(later.Add(time.Minute)).summary(trayIdle), "NebulaGate · 空闲 · 显存 — · 实时 --"; got != want {
+		t.Fatalf("traySummary idle = %q, want %q", got, want)
+	}
+	if alloc := testing.AllocsPerRun(100, func() { m.trayValues(later) }); alloc != 0 {
+		t.Fatalf("tray status copied trace or formatted strings: %g allocations", alloc)
+	}
 	for _, tt := range []struct {
 		name, text, image  string
 		yielding, changing bool

@@ -1,0 +1,26 @@
+# NebulaGate 变更摘要（截至 2026-12-21）
+
+本文档汇总自发布基线 `7dde028` 以来同步至源码仓库的主要更新，并明确区分已实现/离线测试范围与尚未真机实证的边界。
+
+## 1. Windows 桌面主程序、监控与存储
+- **模型与引擎解耦、托盘与状态视觉**：完善模型库/引擎库管理、自定义存储路径、品牌托盘摘要及状态行视觉区分（就绪、待命、加载、暂停、异常与进度条）。
+- **实时监控与 HUD 增强**：新增 30 分钟 5 秒环形内存历史（`monitor_history_windows.go`）、异常事件前后 30 秒上下文追踪（`monitor_events_windows.go`）、模型盘读写异常与上下文标记（`monitor_disk_windows.go`、`monitor_disk_context_windows.go`）及 HUD 数字防抖与降频隐藏。
+- **内存清理读数**：在授权清理调用前后读取可用物理 RAM（MiB 差值）并供首页与手机端对照显示。
+
+## 2. 首问自动唤醒、远程控制与共享代理
+- **三档自动唤醒策略**：新增 `常关 / 自定义 / 常开` 三档（`wake_policy_windows.go`、`chat_wake_windows.go`），支持空闲自动卸载（`wake_idle_windows.go`）、手动卸载暂停与恢复、游戏暂停开关、流式冷启动 2 秒 SSE 心跳与阶段进度（`0/25/50/75/100` 阶段刻度，非字节进度）。
+- **只读唤醒状态接口与代理白名单**：新增脱敏只读鉴权接口 `GET /v1/wake/status`（`wake_status_windows.go`，不触发唤醒、不续期空闲计时）并在 `scripts/share-overlay.ps1` 同步共享代理白名单。
+- **远程控制面板与主机接口**：新增 `internal/remote/`（手机/桌面远程控制面板与状态刷新）、`cmd/nebulagate/control_host_windows.go` 与 `cmd/mac-host/`。
+
+## 3. Qwen / WAI SDXL 绘图与视觉链路
+- **日常人物/场景与区域控制**：新增 `wai_regions_windows.go`、`single_layout_windows.go`、`wai_prompt_windows.go`、`wai_fields_windows.go`，接入 ComfyUI 区域条件组合与提示词隔离。
+- **参考图 IP-Adapter、审图纠错与三视图/局部重绘**：新增 `reference_adapter_windows.go`、`front_adapter_windows.go`、`wai_review_windows.go`、`three_view_windows.go`、`three_view_quality_windows.go`、`view_outlier_windows.go`、`local_edit_windows.go`，并同步 Python MCP 桥接 `runtime-src/launcher_image.py` 与离线测试 `tests/test_launcher_image_mcp.py`。
+
+## 4. Mac 端冷启动进度插件（测试版 37）
+- 新增 `plugins/paseo-wake-progress/`（Paseo daemon + iPhone 客户端，对话底部进度行 + 紧凑屏开始/终态通知）与 `plugins/opencode-wake/`（OpenCode Desktop GUI 契约 1.22，左侧优先进度胶囊）。
+- 新增无密钥安装入口 `plugins/Install.command`、使用与回滚说明 `plugins/README.md` 及 Node 模拟测试 `plugins/test-wake.mjs`。
+
+## 5. 文档、实验登记与验收边界
+- 新增 `docs/REMOTE-WAKE.md`、`docs/PASEO-WAI.md`、`docs/WAI-STYLE-GUIDE.md`、`docs/IP-ADAPTER-DEPLOYMENT-20261218.md`、`docs/EXPERIMENTS.md`。
+- **暂缓项**：Ledger 长上下文 KV 缓存优化仅在 `docs/EXPERIMENTS.md` 登记为暂缓，未实施。
+- **未实证边界**：ControlNet 因缺少权重未启用；真实显存占用与出图画质、Mac/iOS 真机冷启动进度均未完成真机验收；进度百分比仅为阶段刻度。

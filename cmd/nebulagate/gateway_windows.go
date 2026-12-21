@@ -252,6 +252,7 @@ func (b backend) gatewayChatTarget() (port int, key string, textOnlyMiaomiao, vi
 }
 
 type nativeGateway struct {
+	wakeApp *application
 	*http.Server
 	backend
 	key        string
@@ -294,6 +295,7 @@ func (b backend) startNativeGateway(port string) (*gatewayChild, error) {
 	}
 	if app != nil && app.backend.home == b.home {
 		g.worker = app.imageWorker
+		g.wakeApp = app
 	}
 	g.Server = &http.Server{
 		Addr: listener.Addr().String(), Handler: http.HandlerFunc(g.forward),
@@ -347,13 +349,30 @@ func (g *nativeGateway) forward(w http.ResponseWriter, r *http.Request) {
 	if g.serveImages(w, r) {
 		return
 	}
+	if r.Method == http.MethodGet && r.RequestURI == "/v1/wake/status" {
+		g.serveWakeStatus(w, r)
+		return
+	}
 	if !(r.Method == http.MethodGet && r.RequestURI == "/v1/models") &&
 		!(r.Method == http.MethodPost && r.RequestURI == "/v1/chat/completions") {
 		gatewayError(w, http.StatusNotFound, "Gateway route not found.")
 		return
 	}
 	if r.Method == http.MethodPost && (len(r.TransferEncoding) != 0 || r.Header.Get("Content-Length") == "" || r.ContentLength < 0) {
+		if a := g.wakeApp; a != nil && a.wake.listener.Load() == g {
+			if p, _, _, _ := g.gatewayChatTarget(); p == 0 && g.remotePeer(r.RemoteAddr) {
+				a.wake.record(time.Now(), wakeLength, false)
+			}
+		}
 		gatewayError(w, http.StatusBadRequest, "A valid Content-Length is required.")
+		return
+	}
+	var proceed bool
+	if r.Method == http.MethodPost {
+		defer slots.activity.begin()()
+	}
+	w, proceed = g.coldChat(w, r)
+	if !proceed {
 		return
 	}
 	// Hold through the last streamed byte. Image polling and cancellation

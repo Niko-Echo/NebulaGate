@@ -59,6 +59,23 @@ class PreviewCacheTests(unittest.TestCase):
             self.assertEqual(cli(), (2, {"outcome": "skipped", "reason": "an owned model is active or starting"}))
         self.assertEqual(cli(), (2, UNAVAILABLE))
 
+    def test_wake_and_idle_markers(self):
+        old = self.state / "remote-wake-v1"
+        new = self.state / "remote-wake-v2.json"
+        for name in ("auto", "on"):
+            old.write_text(name)
+            self.assertTrue(launcher.desktop_wake_enabled())
+        new.write_text('{"mode":"on"}')
+        self.assertFalse(launcher.desktop_wake_enabled())
+        for mode in ("off", "custom", "on"):
+            launcher.write_json(new, dict(schema=2, mode=mode, idle_unload_min=10,
+                                pause_on_game=True, pause_on_manual_unload=True,
+                                wake_timeout_sec=120, cooldown_sec=10))
+            self.assertEqual(launcher.desktop_wake_enabled(), mode != "off")
+        for data in (b"", b"idle-grace-v1", b"idle-grace-v1x"):
+            (self.run / "stop").write_bytes(data)
+            self.assertEqual(launcher.idle_shutdown(self.run), data == b"idle-grace-v1")
+
     def test_automatic_cleanup_respects_eligibility(self):
         report = self.run / "cache-cleanup.json"
         with patch.object(wincache, "cleanup", wraps=wincache.cleanup) as cleanup:
@@ -88,6 +105,25 @@ class PreviewCacheTests(unittest.TestCase):
             cleanup.assert_not_called()
             self.assertEqual(launcher.read_json(report),
                              {"outcome": "skipped", "reason": "model stop requested"})
+
+    def test_latest_measurement_and_marker(self):
+        launcher.write_json(self.state / "cache-auto.json", True)
+        marker = self.run / "cache-cleaning"
+        def fake():
+            self.assertTrue(marker.exists())
+            return dict(outcome="completed", reason="private", observed_unix=123,
+                        available_before_bytes=10, available_after_bytes=7, observed_delta_bytes=-3)
+        with patch.object(wincache, "cleanup", side_effect=fake) as cleanup:
+            launcher.automatic_cache_cleanup(self.run, restoring=False)
+            cleanup.assert_called_once_with()
+        self.assertFalse(marker.exists())
+        last = launcher.read_json(self.state / "cache-last.json")
+        self.assertEqual(last["observed_delta_bytes"], -3)
+        self.assertNotIn("reason", last)
+        with patch.object(wincache, "cleanup", side_effect=OSError):
+            launcher.automatic_cache_cleanup(self.run, restoring=False)
+        self.assertFalse(marker.exists())
+        self.assertEqual(launcher.read_json(self.state / "cache-last.json"), last)
 
     def test_cache_after_cli_roundtrip(self):
         def cli(*setting):

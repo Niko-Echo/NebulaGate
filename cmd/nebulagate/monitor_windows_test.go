@@ -103,9 +103,39 @@ func testMonitorPlots(t *testing.T, a *application) {
 	a.paintBackground(dc)
 	for i, color := range resourceColors {
 		x, y := 182+276*(i%2), 54+110*(i/2)
+		wantTop := color
+		if i == 3 {
+			wantTop = imageRed
+		}
+		top := 23
+		if i == 4 || i == 5 {
+			top = 41
+		}
 		check(a.hwnd, detailGraph+i, rect{px(x), px(y), px(x + 271), px(y + 107)},
-			rect{px(x + 9), px(y + 23), px(x + 262), px(y + 103)}, i, color, detailBorders[i], false)
+			rect{px(x + 9), px(y + top), px(x + 262), px(y + 103)}, i, wantTop, detailBorders[i], false)
 	}
+	// Verify VRAM 92% amber threshold and Disk >300 MB/s anomaly dot on detail plots.
+	vramPlot := a.controls[detailGraph+3].handle
+	var vramRect rect
+	getClientRect.Call(vramPlot, pointer(&vramRect))
+	a.resourceView.history = [resourceRows]resourceHistory{}
+	for range historyLength {
+		a.resourceView.history[3].push(measured(94))
+	}
+	vramItem := drawItem{controlID: detailGraph + 3, hwnd: vramPlot, dc: dc, area: vramRect}
+	a.paintItem(&vramItem)
+	amberY := vramRect.Bottom - 2 - int32(0.94*float64(vramRect.Bottom-vramRect.Top-4))
+	checkPixel(vramRect.Right/2, amberY, amberColor)
+
+	diskPlot := a.controls[detailGraph+4].handle
+	var diskRect rect
+	getClientRect.Call(diskPlot, pointer(&diskRect))
+	a.resourceView.history = [resourceRows]resourceHistory{}
+	a.resourceView.history[4].push(measured(450))
+	diskItem := drawItem{controlID: detailGraph + 4, hwnd: diskPlot, dc: dc, area: diskRect}
+	a.paintItem(&diskItem)
+	spikeX := plotX(diskRect, historyLength-1, historyLength)
+	checkPixel(spikeX, 2, stripWhite)
 }
 
 // Runs inside testInlineAdvanced's private desktop with both panels expanded.
@@ -124,6 +154,20 @@ func testMonitorControls(t *testing.T, a *application, bounds func(uintptr) rect
 	click := func(id int) { send.Call(a.controls[id].handle, 0xf5, 0, 0) }
 	testMonitorHits(t, a, bounds)
 	a.navigate(performancePage)
+	topIDs := []int{perfBack, perfLive, perfHistory, hardwareToggle, overlayToggle, overlayPosition, stripOpen, perfGame}
+	var prevRight int32
+	for _, id := range topIDs {
+		h := a.controls[id].handle
+		r := bounds(h)
+		if prevRight != 0 && r.Left <= prevRight {
+			t.Fatalf("top bar control %d overlaps previous (%d <= %d)", id, r.Left, prevRight)
+		}
+		prevRight = r.Right
+		if id != overlayPosition {
+			assertResourceTextFits(t, h, a.font, controlValue(h))
+		}
+	}
+	assertResourceTextFits(t, a.controls[471].handle, a.small, controlValue(a.controls[471].handle))
 	click(hardwareToggle)
 	if !a.hardwareInfoVisible {
 		t.Fatal("hardware details not shown")
@@ -131,6 +175,73 @@ func testMonitorControls(t *testing.T, a *application, bounds func(uintptr) rect
 	click(hardwareToggle)
 	if a.hardwareInfoVisible {
 		t.Fatal("plots not restored")
+	}
+	click(perfHistory)
+	if !a.resourceView.long {
+		t.Fatal("30-minute view did not activate")
+	}
+	strip := bounds(a.controls[eventStrip].handle)
+	if !windowVisible(a.controls[eventStrip].handle) || bounds(a.controls[detailGraph+7].handle).Bottom >= strip.Top ||
+		strip.Bottom >= bounds(a.controls[peakButton].handle).Top {
+		t.Fatalf("timeline overlaps graph or controls at %d DPI", a.dpi)
+	}
+	assertResourceTextFits(t, a.controls[eventCaption].handle, a.small, "23:59:59  绘图活动结束")
+	assertResourceTextFits(t, a.controls[eventCaption].handle, a.small, "23:59:59  盘写持续高延迟")
+	a.renderResources(resourceSample{vram: measured(10), vramTotal: 10, read: measured(13500), write: measured(0),
+		diskIO: diskMetrics{readMS: measured(37.2), queue: measured(12)}})
+	for i := range 2 {
+		h := a.controls[diskDetail+i].handle
+		if bounds(a.controls[detailLabel+4+i].handle).Bottom > bounds(h).Top || bounds(h).Bottom > bounds(a.controls[detailGraph+4+i].handle).Top {
+			t.Fatalf("disk stats overlap at DPI %d", a.dpi)
+		}
+		assertResourceTextFits(t, h, a.small, "平均延迟 12345 ms   队列 4294967295")
+	}
+	for i := range peakNames {
+		h := a.controls[peakButton+i].handle
+		assertResourceTextFits(t, h, a.small, controlValue(h))
+		click(peakButton + i)
+		if !a.resourceView.picked.valid || a.resourceView.pickRow != 3+i || a.resourceView.cursorIndex() != monitorCount-1 {
+			t.Fatalf("peak button %d did not locate sample", i)
+		}
+		if i == 1 {
+			if got := controlValue(a.controls[diskDetail].handle); got != "平均延迟 37.2 ms   队列 12" {
+				t.Fatal("wrong read peak details", got)
+			}
+		}
+	}
+	ev := a.resourceView.events.add(a.resourceView.at, "盘写持续高延迟", diskPressureColor)
+	ev.disk = &diskNotice{metrics: diskMetrics{writeMS: measured(53), queue: measured(9)}, rate: [2]reading{measured(1), measured(3)}}
+	a.resourceView.picked = monitorPoint{}
+	a.resourceView.events.selected = *ev
+	a.refreshResourcePage()
+	if got := controlValue(a.controls[diskDetail+1].handle); got != "平均延迟 53.0 ms   队列 9" || !strings.Contains(controlValue(a.controls[detailLabel+5].handle), "3.0 MB/s") {
+		t.Fatalf("disk event did not show triggering interval: %s", got)
+	}
+	ev.disk.collecting = true
+	ev.disk.before.add(time.Second, diskValues{measured(13500), measured(9800), measured(123), measured(100), measured(100)})
+	a.refreshResourcePage()
+	for _, row := range []int{6, 7} {
+		h := a.controls[detailLabel+row].handle
+		if got := controlValue(h); got != ev.disk.windowTitle(row) {
+			t.Fatalf("snapshot title: %q", got)
+		}
+		assertResourceTextFits(t, h, a.font, controlValue(h))
+	}
+	first, second := ev.disk.before.lines()
+	assertResourceTextFits(t, a.controls[detailGraph+6].handle, a.small, first)
+	assertResourceTextFits(t, a.controls[detailGraph+6].handle, a.small, second)
+	a.selectMonitorPoint(6)
+	if a.diskContextFor(6) != nil || !strings.HasPrefix(controlValue(a.controls[detailLabel+6].handle), resourceNames[6]) {
+		t.Fatal("clicking snapshot did not restore speed graph")
+	}
+	click(hardwareToggle)
+	if windowVisible(a.controls[eventStrip].handle) || windowVisible(a.controls[peakButton].handle) {
+		t.Fatal("timeline obscures hardware details")
+	}
+	click(hardwareToggle)
+	click(perfLive)
+	if a.resourceView.long || windowVisible(a.controls[eventStrip].handle) || a.resourceView.picked.valid {
+		t.Fatal("live view did not restore")
 	}
 	checkLabels := func(wants [resourceRows]string) {
 		t.Helper()
@@ -143,8 +254,16 @@ func testMonitorControls(t *testing.T, a *application, bounds func(uintptr) rect
 		}
 	}
 	a.renderResources(resourceSample{cpu: measured(0), gpuState: "无 NVIDIA"})
-	checkLabels([resourceRows]string{"CPU   0.0%(—) —", "内存   —", "GPU 0   —(—) —   无 NVIDIA",
+	checkLabels([resourceRows]string{"CPU   0.0%", "内存   —", "GPU 0   —(—) —   无 NVIDIA",
 		"显存   — 无 NVIDIA", "模型盘读   —", "模型盘写   —", "实时速度   --", "本轮均速   --"})
+	a.renderResources(resourceSample{cpu: measured(13.5), cpuTemperature: measured(48)})
+	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5%(48.0°C)" {
+		t.Fatalf("CPU temp-only label = %q", got)
+	}
+	a.renderResources(resourceSample{cpu: measured(13.5), cpuPower: measured(42)})
+	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5% 42.0W" {
+		t.Fatalf("CPU power-only label = %q", got)
+	}
 	testSpeedDisplays(t, a)
 	a.renderResources(resourceSample{
 		cpu: measured(100), cpuTemperature: measured(105), cpuPower: measured(250),
@@ -156,12 +275,14 @@ func testMonitorControls(t *testing.T, a *application, bounds func(uintptr) rect
 	checkLabels([resourceRows]string{"CPU   100.0%(105.0°C) 250.0W", "内存   1024/2048 GiB (50.0%)",
 		"GPU 0   100.0%(110.0°C) 600.0W", "显存   24.0/24.0 GiB (100.0%)",
 		"模型盘读   13500 MB/s", "模型盘写   6400 MB/s", "实时速度   128.0 tok/s", "本轮均速   32.0 tok/s"})
+	click(hardwareToggle)
 	hInfo := a.controls[gpuInfo].handle
 	wantInfo := "NVIDIA GeForce RTX 5090   3000 MHz   风扇 100.0%"
 	if got := controlValue(hInfo); got != wantInfo {
 		t.Fatalf("GPU info: got %q, want %q", got, wantInfo)
 	}
 	assertResourceTextFits(t, hInfo, a.small, wantInfo)
+	click(hardwareToggle)
 	for i, want := range []float64{13500, 13500, 128, 128} {
 		if got := a.graphScale(i + 4); got != want {
 			t.Fatalf("graph scale %d: got %v, want %v", i+4, got, want)
@@ -269,9 +390,6 @@ func testSpeedDisplays(t *testing.T, a *application) {
 		a.renderResources(resourceSample{tokenAt: now, live: tc.live, mean: tc.mean})
 		hud := a.monitor.cells(defaultMonitor(), reading{}, now)
 		for i, want := range tc.home {
-			if got := controlValue(a.controls[resourceValue+6+i].handle); got != want {
-				t.Errorf("%s: home speed %d = %q, want %q", tc.name, i, got, want)
-			}
 			if got, label := controlValue(a.controls[detailLabel+6+i].handle), resourceNames[6+i]+"   "+want; got != label {
 				t.Errorf("%s: detail speed %d = %q, want %q", tc.name, i, got, label)
 			}
@@ -279,6 +397,13 @@ func testSpeedDisplays(t *testing.T, a *application) {
 				t.Errorf("%s: HUD speed %d = %q, want %q", tc.name, i, got, tc.hud[i])
 			}
 		}
+		a.navigate(homePage)
+		for i, want := range tc.home {
+			if got := controlValue(a.controls[resourceValue+6+i].handle); got != want {
+				t.Errorf("%s: home speed %d = %q, want %q", tc.name, i, got, want)
+			}
+		}
+		a.navigate(performancePage)
 	}
 	hud := a.monitor.cells(defaultMonitor(), reading{}, now.Add(staleRate+time.Second))
 	if hud[0].number != "--" || hud[1].number != "0" {
@@ -337,6 +462,168 @@ func TestLegacyMonitorSettings(t *testing.T) {
 	if c := m.config(); !c.valid() || !c.Overlay || !c.HideHUDInGame || c.Position != 4 ||
 		c.Mode != gameOff || c.Percent != 23 || c.MiB != 1536 || c.DedicatedMiB != 2048 {
 		t.Fatal(c)
+	}
+}
+
+func TestMonitorBackgroundJitterAndSleep(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	var v resourceView
+	var samples int
+	for second := 0; second < 1800; second++ {
+		now := base.Add(time.Duration(second)*time.Second + time.Duration(second%4)*210*time.Millisecond)
+		if host, _ := v.due(now, true); host {
+			v.series[0].push(now, measured(float64(samples)), false)
+			samples++
+		}
+	}
+	end := base.Add(1799 * time.Second)
+	if samples != monitorCount {
+		t.Fatalf("got %d hardware samples in 30 minutes", samples)
+	}
+	for i := range monitorCount {
+		p := v.series[0].point(end, i)
+		if !p.valid || p.value != float64(i) || p.start != (i == 0) {
+			t.Fatalf("drift or false break at %d: %+v", i, p)
+		}
+	}
+	wake := end.Add(time.Minute)
+	if host, tok := v.due(wake, true); !host || !tok {
+		t.Fatal("missed wake sample")
+	}
+	v.series[0].push(wake, measured(0), false)
+	if p := v.series[0].point(wake, monitorCount-1); !p.start || !p.valid || p.value != 0 || v.series[0].point(wake, monitorCount-2).valid {
+		t.Fatal("sleep gap filled or measured zero lost")
+	}
+	if r, w := diskRates(diskSample{at: end}, diskSample{at: wake, read: 1000}); r.valid || w.valid {
+		t.Fatal("sleep averaged into disk throughput")
+	}
+}
+
+func TestMonitorPickSameColumnAndExpiry(t *testing.T) {
+	area := rect{Right: 253, Bottom: 80}
+	base := time.Unix(1_800_000_000, 0)
+	v := resourceView{long: true, at: base.Add(359 * monitorBucket), pickRow: 4}
+	s := &v.series[4]
+	s.push(base, measured(800), false)
+	s.push(base.Add(monitorBucket), measured(400), false)
+	for _, val := range []float64{400, 800} {
+		p := v.pick(4, area, point{2, plotY(area, val, 800)}, 800)
+		if !p.valid || p.value != val {
+			t.Fatalf("same-column peak %v selected %+v", val, p)
+		}
+	}
+	if v.pick(4, area, point{2, 70}, 800).valid {
+		t.Fatal("empty space snapped to unrelated peak")
+	}
+	v.picked = s.point(v.at, 0)
+	v.at = v.at.Add(monitorBucket)
+	v.validatePick()
+	if v.picked.valid {
+		t.Fatal("expired pin survived wrap")
+	}
+	s.push(v.at, measured(0), false)
+	v.picked = s.point(v.at, monitorCount-1)
+	v.validatePick()
+	if !v.picked.valid {
+		t.Fatal("zero cannot be selected")
+	}
+	s.push(v.at.Add(time.Second), measured(99), false)
+	v.validatePick()
+	if v.picked.valid {
+		t.Fatal("superseded peak still pinned")
+	}
+}
+
+func TestArgusHistoryPickAndDownclock(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0) // aligned to 5s bucket
+	var s monitorSeries
+	s.push(base.Add(1*time.Second), measured(40), false)
+	s.push(base.Add(3*time.Second), measured(95), false)
+	s.push(base.Add(4*time.Second), measured(60), false)
+	// A jittered sample in the next bucket stays continuous.
+	s.push(base.Add(8900*time.Millisecond), measured(52), false)
+	// Skipped bucket creates a discontinuity without losing earlier peak.
+	s.push(base.Add(20*time.Second), measured(88), false)
+
+	end := base.Add(20 * time.Second)
+	p0 := s.point(end, monitorCount-5)
+	p1 := s.point(end, monitorCount-4)
+	p3 := s.point(end, monitorCount-2)
+	p4 := s.point(end, monitorCount-1)
+	if !p0.valid || p0.value != 95 || !p0.start {
+		t.Fatalf("bucket 0 peak = %+v", p0)
+	}
+	if !p1.valid || p1.value != 52 || p1.start {
+		t.Fatalf("jittered background sample broke continuity: %+v", p1)
+	}
+	if p3.valid {
+		t.Fatalf("missing bucket should be invalid: %+v", p3)
+	}
+	if !p4.valid || p4.value != 88 || !p4.start {
+		t.Fatalf("post-gap bucket should start a new segment: %+v", p4)
+	}
+	// Stale wrap after >30m must not surface old slot data.
+	afterWrap := end.Add(35 * time.Minute)
+	if stale := s.point(afterWrap, monitorCount-1); stale.valid {
+		t.Fatalf("stale ring slot leaked after 35m: %+v", stale)
+	}
+
+	// Anomaly click-to-locate across 96 / 120 / 144 DPI plot widths.
+	var view resourceView
+	view.long = true
+	view.at = end
+	view.series[4].push(base.Add(5*time.Second), measured(12), false)
+	spikeAt := base.Add(10 * time.Second)
+	view.series[4].push(spikeAt, measured(480), false)
+	view.series[4].push(base.Add(15*time.Second), measured(8), false)
+	for _, dpi := range []int{96, 120, 144} {
+		w := int32((253*dpi + 48) / 96)
+		area := rect{Right: w, Bottom: 80}
+		spikeIdx := monitorCount - 3
+		x := plotX(area, spikeIdx, monitorCount)
+		for _, offset := range []int32{-2, -1, 0, 1, 2} {
+			got := view.pick(4, area, point{x + offset, 2}, 480)
+			if !got.valid || got.value != 480 || !got.at.Equal(spikeAt) {
+				t.Fatalf("DPI %d offset %d missed disk anomaly peak: %+v", dpi, offset, got)
+			}
+		}
+		if empty := view.pick(4, area, point{4, 2}, 480); empty.valid {
+			t.Fatalf("DPI %d far empty region picked %+v", dpi, empty)
+		}
+	}
+	if got := monitorCaption("E: 读", 4, monitorPoint{reading: measured(480), at: spikeAt}); !strings.HasPrefix(got, "E: 读  ") || !strings.HasSuffix(got, "  480.0 MB/s") {
+		t.Fatalf("monitorCaption = %q", got)
+	}
+
+	// Hidden sampling aligns to wall-clock buckets, independent of token ticks.
+	var sched resourceView
+	if host, tok := sched.due(base, false); !host || !tok {
+		t.Fatal("initial foreground poll should run")
+	}
+	if host, tok := sched.due(base.Add(2*time.Second), false); !host || !tok {
+		t.Fatal("2s foreground poll should run")
+	}
+	if host, _ := sched.due(base.Add(4*time.Second), true); !host {
+		t.Fatal("transition tick should run")
+	}
+	if host, tok := sched.due(base.Add(6*time.Second), true); !host || !tok {
+		t.Fatal("first aligned background tick missed")
+	}
+	if host, tok := sched.due(base.Add(8*time.Second), true); host || !tok {
+		t.Fatal("token tick must not force a host poll")
+	}
+
+	// HUD 500ms frame debounce.
+	cfg := defaultMonitor()
+	cfg.Overlay = true
+	m := monitorState{overlay: 1, painted: base, paintConfig: cfg}
+	if m.frameDue(base.Add(400*time.Millisecond), cfg) || !m.frameDue(base.Add(500*time.Millisecond), cfg) {
+		t.Fatal("HUD 500ms frameDue debounce failed")
+	}
+	cfg2 := cfg
+	cfg2.Position = 2
+	if !m.frameDue(base.Add(50*time.Millisecond), cfg2) {
+		t.Fatal("config change must bypass HUD frame debounce")
 	}
 }
 

@@ -1,0 +1,1 @@
+{"extends":"../../.native-tmp/sdk/node_modules/@opencode/plugin/gui-experimental/tsconfig.json","include":["init.ts"]}

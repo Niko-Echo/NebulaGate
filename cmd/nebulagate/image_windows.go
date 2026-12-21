@@ -61,6 +61,8 @@ var imageContentTypes = map[string]string{
 // ---------- configuration ----------
 
 type imageConfig struct {
+	ipBase       string
+	editBase string
 	checkpoint   string
 	advanced     settings
 	portable     bool
@@ -305,38 +307,43 @@ func applyImageFields(tpl imageTemplate, job imageJob) map[string]imageNode {
 		inputs["sampler_name"], inputs["scheduler"] = v["sampler"], v["scheduler"]
 		inputs["steps"], inputs["cfg"] = v.number("steps"), v.decimal("cfg")
 	}
+	applyRegionNodes(tpl, graph, job.Regions)
 	return graph
 }
 
 // ---------- job records ----------
 
 type imageJob struct {
-	Checkpoint    string   `json:"checkpoint,omitempty"`
-	Advanced      settings `json:"advanced,omitempty"`
-	DefaultInputs uint8    `json:"default_inputs,omitempty"`
-	Mode          string   `json:"mode,omitempty"`
-	Portable      bool     `json:"portable,omitempty"`
-	Cleanup       string   `json:"cleanup,omitempty"`
-	Strategy      string   `json:"strategy,omitempty"`
-	ID            string   `json:"id"`
-	Schema        int      `json:"schema"`
-	Session       string   `json:"session,omitempty"`
-	Workflow      string   `json:"workflow"`
-	Prompt        string   `json:"prompt"`
-	Negative      string   `json:"negative,omitempty"`
-	Width         int      `json:"width"`
-	Height        int      `json:"height"`
-	Seed          int64    `json:"seed"`
-	Phase         string   `json:"phase"`
-	Created       string   `json:"created"`
-	Started       string   `json:"started,omitempty"`
-	Finished      string   `json:"finished,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	Image         string   `json:"image,omitempty"`
-	ContentType   string   `json:"content_type,omitempty"`
-	ModelStopped  bool     `json:"model_stopped"`
-	Restored      bool     `json:"restored"`
-	RestoreNote   string   `json:"restore_note,omitempty"`
+	LocalEdit bool `json:"local_edit,omitempty"`
+	ProbeGuidance  bool     `json:"probe_guidance,omitempty"`
+	GuidanceStatus string   `json:"guidance_status,omitempty"`
+	Checkpoint     string   `json:"checkpoint,omitempty"`
+	Advanced       settings `json:"advanced,omitempty"`
+	DefaultInputs  uint8    `json:"default_inputs,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	Portable       bool     `json:"portable,omitempty"`
+	Cleanup        string   `json:"cleanup,omitempty"`
+	Strategy       string   `json:"strategy,omitempty"`
+	ID             string   `json:"id"`
+	Schema         int      `json:"schema"`
+	Session        string   `json:"session,omitempty"`
+	Workflow       string        `json:"workflow"`
+	Prompt         string        `json:"prompt"`
+	Regions        []imageRegion `json:"regions,omitempty"`
+	Negative       string        `json:"negative,omitempty"`
+	Width          int      `json:"width"`
+	Height         int      `json:"height"`
+	Seed           int64    `json:"seed"`
+	Phase          string   `json:"phase"`
+	Created        string   `json:"created"`
+	Started        string   `json:"started,omitempty"`
+	Finished       string   `json:"finished,omitempty"`
+	Error          string   `json:"error,omitempty"`
+	Image          string   `json:"image,omitempty"`
+	ContentType    string   `json:"content_type,omitempty"`
+	ModelStopped   bool     `json:"model_stopped"`
+	Restored       bool     `json:"restored"`
+	RestoreNote    string   `json:"restore_note,omitempty"`
 }
 
 const (
@@ -350,13 +357,23 @@ const (
 // workflow path, URL, command, or arbitrary node graph is accepted; the
 // gateway decoder rejects unknown members.
 type imageRequest struct {
-	Workflow string `json:"workflow"`
-	Prompt   string `json:"prompt"`
-	Negative string `json:"negative,omitempty"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Seed     *int64 `json:"seed"`
-	Session  string `json:"session,omitempty"`
+	edit *localEdit
+	front         []byte
+	guidance      frontTuning
+	refInput      *referenceInput
+	regions       []imageRegion
+	Workflow      string `json:"workflow"`
+	Prompt        string `json:"prompt"`
+	Negative      string `json:"negative,omitempty"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	Seed          *int64 `json:"seed"`
+	Session       string `json:"session,omitempty"`
+	waiTool       bool
+	waiStyle      string
+	view          int
+	emphasize     bool
+	probeGuidance bool
 }
 
 type imageSummary struct {
@@ -433,6 +450,12 @@ func imageDimensionOK(value int) bool {
 
 func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 	var defaults uint8
+	var presetPositive string
+	waiTool := req.waiTool && req.Workflow == waiID
+	if waiTool {
+		req.Prompt, req.Negative = reconcileWAITags(req.Prompt, req.Negative)
+	}
+	globalRaw := req.Prompt
 	if cfg.portable {
 		defaults = knownImageInputs
 		if req.Width == 0 {
@@ -458,8 +481,12 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 				seed := int64(v.number("seed"))
 				req.Seed = &seed
 			}
-			if req.Prompt != "" && v["positive"] != "" {
-				req.Prompt = v["positive"] + ", " + req.Prompt
+			presetPositive = v["positive"]
+			if waiTool && presetPositive != "" && req.Negative != "" {
+				presetPositive = filterWAIPreset(presetPositive, req.Negative)
+			}
+			if req.Prompt != "" && presetPositive != "" {
+				req.Prompt = presetPositive + ", " + req.Prompt
 			}
 			if v["negative"] != "" {
 				req.Negative = strings.TrimSuffix(v["negative"]+", "+req.Negative, ", ")
@@ -483,6 +510,29 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 	}
 	if _, err := cfg.template(req.Workflow); err != nil {
 		return imageJob{}, err
+	}
+	if waiTool && cfg.advanced != nil {
+		req.Prompt, req.Negative = reconcileWAITags(req.Prompt, req.Negative)
+	}
+	if req.view != 0 {
+		if !waiTool || req.Width >= req.Height {
+			return imageJob{}, errors.New("three_view requires WAI and portrait dimensions")
+		}
+		req.Prompt, req.Negative = viewTags(req)
+	}
+	if req.view == 0 && waiTool && req.waiStyle == "soft_muted" {
+		req.Prompt = softMutedWAITags(req.Prompt, req.Negative)
+	}
+	var jobRegions []imageRegion
+	if len(req.regions) > 0 {
+		if req.view != 0 {
+			return imageJob{}, errors.New("three_view does not support regions")
+		}
+		var err error
+		jobRegions, err = prepareJobRegions(req.regions, presetPositive, globalRaw, req.Negative, req.waiStyle, waiTool)
+		if err != nil {
+			return imageJob{}, err
+		}
 	}
 	if prompt := utf8.RuneCountInString(req.Prompt); prompt < 1 || prompt > imageMaxPrompt {
 		return imageJob{}, fmt.Errorf("prompt 长度需在 1–%d 之间", imageMaxPrompt)
@@ -518,7 +568,7 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 		seed = int64(binary.LittleEndian.Uint64(raw[:]) & imageMaxSeed)
 	}
 	return imageJob{ID: id, Schema: 1, Session: req.Session, Workflow: req.Workflow, Mode: cfg.mode, Portable: cfg.portable, Checkpoint: cfg.checkpoint, Advanced: cfg.advanced, DefaultInputs: defaults,
-		Prompt: req.Prompt, Negative: req.Negative, Width: req.Width, Height: req.Height,
+		Prompt: req.Prompt, Regions: jobRegions, Negative: req.Negative, Width: req.Width, Height: req.Height,
 		Seed: seed, Phase: "queued", Created: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")}, nil
 }
 
@@ -527,11 +577,16 @@ func createImageJob(stateDir string, req imageRequest) (imageJob, error) {
 	if err != nil {
 		return imageJob{}, err
 	}
+	return queueToolImage(stateDir, cfg, req)
+}
+
+func queueToolImage(stateDir string, cfg imageConfig, req imageRequest) (imageJob, error) {
 	// Chat and MCP take the selected portable model. Explicit workflow IDs
 	// submitted to the HTTP endpoint are checked separately, without remapping.
 	if cfg.portable && req.Workflow == waiID {
 		req.Workflow = cfg.workflowID()
 	}
+	req.waiTool = true
 	if !cfg.portable {
 		if req.Width == 0 {
 			req.Width = 832
@@ -547,7 +602,21 @@ func createImageJob(stateDir string, req imageRequest) (imageJob, error) {
 	if err != nil {
 		return imageJob{}, err
 	}
+	job.ProbeGuidance = req.probeGuidance
+	if e:=req.edit;e!=nil {
+		if !cfg.portable || job.Workflow!=waiID || cfg.checkpoint!="" || e.src==nil || e.src.Rect.Dx()!=job.Width || e.src.Rect.Dy()!=job.Height{return imageJob{},errLocalEdit}
+		job.LocalEdit=true
+		editInputs.Store(job.ID,e)
+	}
+	if len(req.front) > 0 && req.view >= 2 && req.view <= 3 {
+		frontInputs.Store(job.ID, frontInput{png: req.front, view: req.view, tuning: req.guidance})
+	} else if req.refInput != nil && len(req.refInput.png) > 0 && req.view == 0 {
+		referenceInputs.Store(job.ID, *req.refInput)
+	}
 	if err := writeImageJob(stateDir, job); err != nil {
+		frontInputs.Delete(job.ID)
+		editInputs.Delete(job.ID)
+		referenceInputs.Delete(job.ID)
 		return job, err
 	}
 	return job, nil
@@ -845,6 +914,7 @@ func imageJSON(w http.ResponseWriter, code int, payload any) {
 }
 
 func (g *nativeGateway) imageCreate(w http.ResponseWriter, r *http.Request) {
+	defer slots.activity.begin()()
 	if len(r.TransferEncoding) != 0 && r.ContentLength < 0 {
 		gatewayError(w, http.StatusBadRequest, "A valid Content-Length is required.")
 		return
@@ -915,6 +985,12 @@ func publicJob(j imageJob) imageJob {
 	j.Checkpoint = ""
 	j.Advanced = nil
 	j.DefaultInputs = 0
+	if len(j.Regions) > 0 {
+		j.Regions = slices.Clone(j.Regions)
+		for i := range j.Regions {
+			j.Regions[i].Prompt = ""
+		}
+	}
 	if i := strings.IndexByte(j.Cleanup, ':'); i >= 0 {
 		j.Cleanup = j.Cleanup[:i]
 	}

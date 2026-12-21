@@ -108,3 +108,27 @@ func TestCacheReportZeroAndMissingMeasurements(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheSampling(t *testing.T) {
+	before, after := int64(4<<20), int64(1<<20)
+	for _, end := range []*int64{&after, nil} {
+		calls := 0
+		samples := []*int64{&before, end}
+		r := measureCache(func() cacheReport { calls++; return cacheReport{Outcome: "completed"} }, func() *int64 { v := samples[0]; samples = samples[1:]; return v })
+		if calls != 1 || len(samples) != 0 || r.Observed <= 0 || r.Before != &before || r.After != end {
+			t.Fatal(r)
+		}
+		if end == nil {
+			if r.Delta != nil || !strings.Contains(cacheReportText(r, nil), "缺测") {
+				t.Fatal(r)
+			}
+		} else if r.Delta == nil || *r.Delta != -(3<<20) || !strings.Contains(cacheReportText(r, nil), "-3.0 MiB") {
+			t.Fatal(r)
+		}
+	}
+	b := backend{script: filepath.Join(t.TempDir(), "launcher.py")}
+	fixtureFile(t, b.stateDir(), "cache-last.json", `{"outcome":"completed","observed_unix":1700000000,"reason":"private","available_before_bytes":0,"available_after_bytes":1048576,"observed_delta_bytes":1048576}`)
+	if s := b.lastRAM(); strings.Contains(s, "private") || !strings.Contains(s, "+1.0 MiB") {
+		t.Fatal(s)
+	}
+}

@@ -108,7 +108,7 @@ func TestAdvancedWorkflow(t *testing.T) {
 	if err := p.save(dir, waiBinding); err != nil {
 		t.Fatal(err)
 	}
-	req, ok := toolInput([]byte(`{"prompt":"lake","negative":"fog"}`))
+	req, _, ok := toolInput([]byte(`{"prompt":"lake","negative":"fog"}`))
 	if !ok {
 		t.Fatal("input")
 	}
@@ -127,7 +127,7 @@ func TestAdvancedWorkflow(t *testing.T) {
 			t.Fatal(args)
 		}
 	}
-	req, _ = toolInput([]byte(`{"prompt":"lake","width":800,"height":800,"seed":0}`))
+	req, _, _ = toolInput([]byte(`{"prompt":"lake","width":800,"height":800,"seed":0}`))
 	explicit, e := validateImageRequest(cfg, req)
 	if e != nil || explicit.Width != 800 || explicit.Height != 800 || explicit.Seed != 0 {
 		t.Fatal("request overrides", e)
@@ -640,6 +640,8 @@ func testPageRedraw(t *testing.T, a *application, visible func(uintptr) bool) {
 				switch id {
 				case cpuInfo, gpuInfo, weightInfo, 471, gameInfo:
 					want = false
+				case eventStrip, eventCaption, peakButton, peakButton + 1, peakButton + 2:
+					want = page == performancePage && a.resourceView.long && !a.hardwareInfoVisible
 				}
 				if visible(c.handle) != want {
 					t.Fatalf("round %d page %d control %d: want visible=%v", i, page, id, want)

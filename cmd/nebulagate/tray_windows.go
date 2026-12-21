@@ -2,6 +2,7 @@ package main
 
 import (
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -33,10 +34,39 @@ func modelTrayState(text, image string, yielding, changing bool) trayState {
 }
 
 type trayIcon struct {
+	checked  time.Time
+	values   trayValues
+	tip      string
 	handle   uintptr
 	size     uintptr
 	state    trayState
 	version4 bool
+}
+
+func (s resourceSample) freshSpeed(now time.Time) reading {
+	if age := now.Round(0).Sub(s.tokenAt); !s.tokenAt.IsZero() && (age < 0 || age > staleRate) {
+		return reading{}
+	}
+	return s.live
+}
+
+type trayValues struct{ vram, live, its reading }
+
+func (m *monitorState) trayValues(now time.Time) trayValues {
+	s := &m.sample
+	values := trayValues{vram: memoryPercent(s.vram, s.vramTotal), live: s.freshSpeed(now)}
+	if !values.live.valid {
+		values.its = m.comfy.latest(now)
+	}
+	return values
+}
+
+func (v trayValues) summary(state trayState) string {
+	speed := tokenSpeed(v.live)
+	if speed == missingSpeed && v.its.valid {
+		speed = decimal(v.its, " it/s")
+	}
+	return title + " · " + trayLabels[state] + " · 显存 " + decimal(v.vram, "%") + " · 实时 " + speed
 }
 
 var (
@@ -84,8 +114,17 @@ func (a *application) updateTray() {
 		}
 	}
 	state := modelTrayState(a.model.Phase, image, a.monitor.resourceGameBusy(), a.modelOp != nil || a.forcing)
-	size := trayIconSize()
+	now := time.Now()
 	old := a.trayIcon
+	size := old.size
+	if !a.tray || size == 0 || now.Sub(old.checked) >= 5*time.Second {
+		size = trayIconSize()
+		a.trayIcon.checked = now
+	}
+	values := a.monitor.trayValues(now)
+	if a.tray && old.handle != 0 && size == old.size && state == old.state && values == old.values {
+		return
+	}
 	icon := old.handle
 	if icon == 0 || size != old.size || state != old.state {
 		icon = loadIconResource(a.instance, uintptr(firstTrayIconID)+uintptr(state), size)
@@ -93,7 +132,9 @@ func (a *application) updateTray() {
 			return
 		}
 	}
-	if a.tray && icon == old.handle {
+	tip := values.summary(state)
+	if a.tray && icon == old.handle && tip == old.tip {
+		a.trayIcon.values = values
 		return
 	}
 	data := trayData{
@@ -101,7 +142,7 @@ func (a *application) updateTray() {
 		callback: msgTray, icon: icon,
 	}
 	data.size = uint32(unsafe.Sizeof(data))
-	copy(data.tip[:], syscall.StringToUTF16(title+" · "+trayLabels[state]))
+	copy(data.tip[:], syscall.StringToUTF16(tip))
 	operation := uintptr(0) // NIM_ADD
 	if a.tray {
 		operation = 1 // NIM_MODIFY
@@ -110,7 +151,8 @@ func (a *application) updateTray() {
 	if ok == 0 {
 		// A lost Explorer registration needs ADD; a DPI-triggered
 		// TaskbarCreated can leave the old registration needing MODIFY.
-		ok, _, _ = notifyIcon.Call(operation^1, pointer(&data))
+		operation ^= 1
+		ok, _, _ = notifyIcon.Call(operation, pointer(&data))
 	}
 	wasRegistered := a.tray
 	a.tray = ok != 0
@@ -129,7 +171,7 @@ func (a *application) updateTray() {
 		ok, _, _ = notifyIcon.Call(4, pointer(&data)) // NIM_SETVERSION
 		version4 = ok != 0
 	}
-	a.trayIcon = trayIcon{handle: icon, size: size, state: state, version4: version4}
+	a.trayIcon = trayIcon{handle: icon, size: size, state: state, version4: version4, tip: tip, values: values, checked: a.trayIcon.checked}
 	if old.handle != 0 && icon != old.handle {
 		destroyIcon.Call(old.handle)
 	}
