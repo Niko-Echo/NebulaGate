@@ -10,7 +10,8 @@
 <a href="#-图文教程"><img src="./docs/buttons/guides.svg" alt="图文教程" height="38"></a>
 <a href="#-从源码构建"><img src="./docs/buttons/build.svg" alt="从源码构建" height="38"></a>
 
-<sub>Windows 10 / 11 x64 · Go + Win32 原生界面 · 无 Electron · 关窗后常驻托盘</sub>
+<sub>Windows 10 / 11 x64 · Go + Win32 原生界面 · 无 Electron · 关窗后常驻托盘</sub><br>
+<sub>macOS / iOS 仍在开发中</sub>
 
 </div>
 
