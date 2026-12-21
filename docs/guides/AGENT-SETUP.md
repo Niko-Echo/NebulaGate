@@ -1,8 +1,13 @@
-# 🤖 NebulaGate · AI Agent 自动安装与配置指南
+# ⚡ NebulaGate · AI Agent 自动安装与配置指南
 
-> **给用户的用法**：不想手动折腾配置？直接把本文件发给你的任意 AI Agent（Codex、Claude Code、OpenCode、Cursor、Antigravity 等），并附上一句：
+> [!TIP]
+> **不想手动折腾配置？只需 2 步：**
+> 1. 点击直接下载 👉 [**AGENT-SETUP.md（Release 直链）**](https://github.com/Niko-Echo/NebulaGate/releases/download/v0.1.0-preview.1/AGENT-SETUP.md)（或直接复制本页内容）。
+> 2. 把文件发给你的任意 AI Agent（Codex、Claude Code、OpenCode、Cursor、Antigravity 等），并复制下面这句话发给它：
 >
-> `请按这份 AGENT-SETUP.md 的步骤，帮我在这台 Windows 电脑上体检并配置 NebulaGate。涉及下载大文件、修改已有配置或管理员权限前，请先向我确认。`
+> ```text
+> 请按这份 AGENT-SETUP.md 的步骤，帮我在这台 Windows 电脑上体检并配置 NebulaGate。涉及下载大文件、修改已有配置或管理员权限前，请先向我确认。
+> ```
 
 ---
 
