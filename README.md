@@ -20,8 +20,8 @@
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/home.png" alt="NebulaGate 主界面首页：文字与绘图模型调度、实时资源监控、本机与 Tailscale 远程网关、自动唤醒待命与内存清理读数" width="762"><br>
-  <sub>NebulaGate 主界面 · 文字与绘图模型调度、资源监控、远程网关与自动唤醒待命（远程地址已脱敏）</sub>
+  <img src="./docs/screenshots/home.png" alt="NebulaGate 主界面首页：文字与绘图模型调度、实时资源监控、本机与 Tailscale 远程网关、自动唤醒待命与内存清理读数" width="818"><br>
+  <sub>NebulaGate 主界面 · 文字与绘图调度、实时监控、远程网关与自动唤醒待命（远程地址已脱敏）</sub>
 </p>
 
 本地模型放在你的 Windows 电脑上，NebulaGate 把加载、切换、绘图、监控、让路和远程调用收进一个轻量桌面程序里。你在桌前用得顺手，离开电脑也能放心交给它。
@@ -41,20 +41,29 @@
 
 **模型与引擎分开管，换模型不用折腾配置文件。** 导入本地权重或已有配置时只引用原路径，不复制大文件；缺配套分片会直接标出文件名。
 
-<p align="center">
-  <img src="./docs/screenshots/models.png" alt="NebulaGate 模型库界面" width="390">
-  <img src="./docs/screenshots/engines.png" alt="NebulaGate 引擎库界面" width="390"><br>
-  <sub>左：模型库（文字/绘图分类与原路径校验） · 右：引擎库（Strata / Basalt / ComfyUI 多版本切换）</sub>
-</p>
-
 - **一键切换**：独立管理 Strata / Basalt 多版本引擎，首页直接下拉组合、加载或卸载。
 - **开箱少踩坑**：自动探测软件同级目录、用户目录与系统 `PATH`，不再强依赖固定盘符；首次空白状态会按「先引擎、后模型」直接提示。
 - **实时看清资源**：30 分钟 5 秒环形监控历史、异常前后 30 秒上下文、模型盘实时读写（MB/s）与独立桌面 HUD。
 
 <p align="center">
-  <img src="./docs/screenshots/monitor.png" alt="NebulaGate 实时监控界面：CPU、内存、GPU、显存、磁盘读写延迟与推理速率" width="762"><br>
+  <img src="./docs/screenshots/monitor.png" alt="NebulaGate 实时监控界面：CPU、内存、GPU、显存、磁盘读写延迟与推理速率" width="818"><br>
   <sub>实时监控详情页 · 实时 / 30 分钟历史 / 硬件信息 / 独立 HUD 与游戏监测入口</sub>
 </p>
+
+<details>
+<summary>展开查看：模型库与引擎库界面（原尺寸高清）</summary>
+
+<p align="center">
+  <img src="./docs/screenshots/models.png" alt="NebulaGate 模型库界面" width="818"><br>
+  <sub>模型库 · 文字与绘图模型分类管理、原路径校验与自定义名称</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/engines.png" alt="NebulaGate 引擎库界面" width="818"><br>
+  <sub>引擎库 · Strata / Basalt / ComfyUI 多版本扫描、导入与切换</sub>
+</p>
+
+</details>
 
 ## 画图与文字协同
 
@@ -68,18 +77,23 @@
 **平时卸载省电，发来第一条消息再自动唤醒；开游戏自动让路，退游后按原状态恢复。**
 
 <p align="center">
-  <img src="./docs/screenshots/settings.png" alt="NebulaGate 设置页：Windows 内存清理、游戏联动、Tailscale 远程共享与自动唤醒、HUD 常规设置" width="762"><br>
+  <img src="./docs/screenshots/settings.png" alt="NebulaGate 设置页：Windows 内存清理、游戏联动、Tailscale 远程共享与自动唤醒、HUD 常规设置" width="818"><br>
   <sub>设置页总览 · 授权内存清理、游戏联动、Tailscale 自动唤醒三档与 HUD 常规选项</sub>
-</p>
-
-<p align="center">
-  <img src="./docs/preview.png" alt="NebulaGate 系统托盘四态图标预览：待机、就绪、游戏让路与异常" width="680"><br>
-  <sub>系统托盘四态指示：待机、就绪、游戏让路与异常 · 关闭主窗口后后台继续工作</sub>
 </p>
 
 - **三档自动唤醒**：支持常关、常开与自定义（空闲 `1 ~ 120` 分钟自动卸载、手动卸载暂停、游戏暂停开关）；Mac 端另提供 OpenCode Desktop GUI 与 Paseo（含 iPhone）冷启动进度插件（测试版 37）。
 - **只认游戏本身**：按实际游戏 EXE 添加规则，启动 Steam 或加速器不会误触发；手动操作优先，退游后不会覆盖你的手动切换。
 - **授权内存清理**：支持加载前/卸载后自动清理，并在首页与手机端记录清理前后可用物理 RAM 读数（MiB）。
+
+<details>
+<summary>展开查看：系统托盘四态图标预览</summary>
+
+<p align="center">
+  <img src="./docs/preview.png" alt="NebulaGate 系统托盘四态图标预览：待机、就绪、游戏让路与异常" width="760"><br>
+  <sub>待机、就绪、游戏让路与异常 · 关闭主窗口后后台继续工作</sub>
+</p>
+
+</details>
 
 ## 从源码构建
 
