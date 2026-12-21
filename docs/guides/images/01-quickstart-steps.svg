@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430">
+  <defs>
+    <style>
+      .t { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif; }
+      .m { font-family: "Cascadia Code", "Consolas", monospace; }
+    </style>
+  </defs>
+  <rect x="8" y="8" width="944" height="414" rx="14" fill="#0f1218" stroke="#343e52" stroke-width="1.5"/>
+  <text x="32" y="44" class="t" fill="#ecf0f8" font-size="20" font-weight="700">NebulaGate · 5 分钟快速上手（本机聊天）</text>
+  <text x="32" y="68" class="t" fill="#98a4b8" font-size="13">首次打开按 ① 引擎库 → ② 模型库 → ③ 首页一键加载 顺序即可完成配置</text>
+  <line x1="32" y1="84" x2="928" y2="84" stroke="#2a3344" stroke-width="1"/>
+  <rect x="32" y="104" width="282" height="294" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="60" cy="132" r="13" fill="#3b82f6"/>
+  <text x="60" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">1</text>
+  <text x="82" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">准备引擎（引擎库）</text>
+  <text x="50" y="170" class="t" fill="#b8c4d8" font-size="13">• 左侧点击「引擎库」</text>
+  <text x="50" y="194" class="t" fill="#b8c4d8" font-size="13">• 点击「扫描」或「导入本地引擎」</text>
+  <text x="50" y="218" class="t" fill="#b8c4d8" font-size="13">• 支持 Strata / Basalt 多版本</text>
+  <text x="50" y="242" class="t" fill="#b8c4d8" font-size="13">• 绿色状态表示已就绪可复用</text>
+  <text x="50" y="266" class="t" fill="#b8c4d8" font-size="13">• 同级 engines/ 目录可自动识别</text>
+  <rect x="48" y="354" width="250" height="28" rx="7" fill="#1e2532" stroke="#3b82f6" stroke-width="1"/>
+  <text x="58" y="373" class="m" fill="#ecf0f8" font-size="12">引擎库 → 已就绪</text>
+  <rect x="339" y="104" width="282" height="294" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="367" cy="132" r="13" fill="#a855f7"/>
+  <text x="367" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">2</text>
+  <text x="389" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">导入模型（模型库）</text>
+  <text x="357" y="170" class="t" fill="#b8c4d8" font-size="13">• 左侧点击「模型库」</text>
+  <text x="357" y="194" class="t" fill="#b8c4d8" font-size="13">• 导入本地权重或配置文件</text>
+  <text x="357" y="218" class="t" fill="#b8c4d8" font-size="13">• 引用原路径，不复制大文件</text>
+  <text x="357" y="242" class="t" fill="#b8c4d8" font-size="13">• 缺配套分片会直接标出文件</text>
+  <text x="357" y="266" class="t" fill="#b8c4d8" font-size="13">• 支持 NEBULAGATE_MODELS_DIR</text>
+  <rect x="355" y="354" width="250" height="28" rx="7" fill="#1e2532" stroke="#a855f7" stroke-width="1"/>
+  <text x="365" y="373" class="m" fill="#ecf0f8" font-size="12">模型库 → 校验通过</text>
+  <rect x="646" y="104" width="282" height="294" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="674" cy="132" r="13" fill="#22c55e"/>
+  <text x="674" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">3</text>
+  <text x="696" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">一键加载（首页）</text>
+  <text x="664" y="170" class="t" fill="#b8c4d8" font-size="13">• 回到「首页」选模型与引擎</text>
+  <text x="664" y="194" class="t" fill="#b8c4d8" font-size="13">• 点击「一键加载」等待就绪</text>
+  <text x="664" y="218" class="t" fill="#b8c4d8" font-size="13">• 状态变绿即代表本机可推理</text>
+  <text x="664" y="242" class="t" fill="#b8c4d8" font-size="13">• 复制本机 API 地址与密钥</text>
+  <text x="664" y="266" class="t" fill="#b8c4d8" font-size="13">• 填入客户端即可开始对话</text>
+  <rect x="662" y="354" width="250" height="28" rx="7" fill="#1e2532" stroke="#22c55e" stroke-width="1"/>
+  <text x="672" y="373" class="m" fill="#ecf0f8" font-size="12">http://127.0.0.1:47834/v1</text>
+</svg>

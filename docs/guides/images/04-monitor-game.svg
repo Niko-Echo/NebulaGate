@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430">
+  <defs>
+    <style>
+      .t { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif; }
+      .m { font-family: "Cascadia Code", "Consolas", monospace; }
+    </style>
+  </defs>
+  <rect x="8" y="8" width="944" height="414" rx="14" fill="#0f1218" stroke="#343e52" stroke-width="1.5"/>
+  <text x="32" y="44" class="t" fill="#ecf0f8" font-size="20" font-weight="700">游戏让路、实时监控与独立 HUD</text>
+  <text x="32" y="68" class="t" fill="#98a4b8" font-size="13">自动检测指定游戏 EXE 释放显存，退游后按原状态恢复；实时追踪 30 分钟监控历史</text>
+  <line x1="32" y1="84" x2="928" y2="84" stroke="#2a3344" stroke-width="1"/>
+  <rect x="32" y="104" width="434" height="294" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="60" cy="132" r="13" fill="#f59e0b"/>
+  <text x="60" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">1</text>
+  <text x="82" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">游戏自动让路</text>
+  <text x="50" y="170" class="t" fill="#b8c4d8" font-size="13">• 按实际游戏 EXE 添加规则（不误判 Steam/UU）</text>
+  <text x="50" y="194" class="t" fill="#b8c4d8" font-size="13">• 检测到游戏启动 → 停止新请求 → 卸载释放显存</text>
+  <text x="50" y="218" class="t" fill="#b8c4d8" font-size="13">• 首页与托盘变为琥珀色「游戏让路中」</text>
+  <text x="50" y="242" class="t" fill="#b8c4d8" font-size="13">• 游戏退出后延时恢复原模型与共享</text>
+  <text x="50" y="266" class="t" fill="#b8c4d8" font-size="13">• 手动操作优先：可随时取消本次恢复</text>
+  <rect x="48" y="354" width="402" height="28" rx="7" fill="#1e2532" stroke="#f59e0b" stroke-width="1"/>
+  <text x="58" y="373" class="m" fill="#ecf0f8" font-size="12">托盘：待机(灰) · 就绪(青) · 让路(琥珀) · 异常(红)</text>
+  <rect x="494" y="104" width="434" height="294" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="522" cy="132" r="13" fill="#06b6d4"/>
+  <text x="522" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">2</text>
+  <text x="544" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">实时监控、HUD 与内存清理</text>
+  <text x="512" y="170" class="t" fill="#b8c4d8" font-size="13">• 监控 CPU / 内存 / GPU / 显存 / 模型盘读写 / 速率</text>
+  <text x="512" y="194" class="t" fill="#b8c4d8" font-size="13">• 30 分钟 5 秒环形历史 + 异常前后 30 秒定位</text>
+  <text x="512" y="218" class="t" fill="#b8c4d8" font-size="13">• 独立悬浮 HUD 支持防抖、透明度与游戏时隐藏</text>
+  <text x="512" y="242" class="t" fill="#b8c4d8" font-size="13">• 授权内存清理支持「加载前 / 卸载后」自动执行</text>
+  <text x="512" y="266" class="t" fill="#b8c4d8" font-size="13">• 清理前后记录可用物理 RAM 读数（MiB）</text>
+  <rect x="510" y="354" width="402" height="28" rx="7" fill="#1e2532" stroke="#06b6d4" stroke-width="1"/>
+  <text x="520" y="373" class="m" fill="#ecf0f8" font-size="12">实时监控详情页 &amp; 桌面独立 HUD</text>
+</svg>

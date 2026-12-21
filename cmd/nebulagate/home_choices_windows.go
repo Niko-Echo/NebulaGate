@@ -10,7 +10,6 @@ import (
 )
 
 const (
-	modelsRoot = `E:\Strata\Modles`
 	waiFile    = "waiIllustriousSDXL_v170.safetensors"
 	waiID      = "wai-v17"
 	autoMode   = "自动"
@@ -58,6 +57,17 @@ func (a *application) homeModel() (model, bool) {
 	return a.planned, a.planned.Source != ""
 }
 
+func homePrompts(models, engines int) (modelLabel, engineLabel, hint string) {
+	modelLabel, engineLabel = "选择模型", "选择引擎"
+	if models == 0 {
+		modelLabel, hint = "去模型库导入", "请到「模型库」导入文字模型"
+	}
+	if engines == 0 {
+		engineLabel, hint = "去引擎库扫描", "请先到「引擎库」扫描或导入引擎"
+	}
+	return
+}
+
 func (a *application) renderChoices() {
 	fill := func(id int, labels []string, idx int) {
 		h := a.controls[id].handle
@@ -99,6 +109,7 @@ func (a *application) renderChoices() {
 			}
 		}
 	}
+	names[0], versions[0], _ = homePrompts(len(a.homeText), len(a.homeVersions))
 	a.preflight()
 	fill(textChoice, names, mi)
 	fill(engineChoice, versions, vi)
@@ -168,10 +179,25 @@ func (a *application) choose(id int) {
 	a.updateButtons()
 }
 
-func waiPath() string { return filepath.Join(modelsRoot, "WAI-illustrious-SDXL-v17", waiFile) }
+func resolveModelsRoot(local, legacy string) string {
+	if dir := os.Getenv("NEBULAGATE_MODELS_DIR"); filepath.IsAbs(dir) {
+		return filepath.Clean(dir)
+	}
+	if existingDir(legacy) {
+		return legacy
+	}
+	return filepath.Join(local, "NebulaGate", "models")
+}
+
+func modelsRoot() string {
+	return resolveModelsRoot(os.Getenv("LOCALAPPDATA"), filepath.Join(legacyStrata, "Modles"))
+}
+
+func waiPath() string { return filepath.Join(modelsRoot(), "WAI-illustrious-SDXL-v17", waiFile) }
 func portableConfig() imageConfig {
-	base := filepath.Join(modelsRoot, "ComfyUI_windows_portable")
+	models := modelsRoot()
+	base := filepath.Join(models, "ComfyUI_windows_portable")
 	root := filepath.Join(base, "ComfyUI")
 	return imageConfig{Schema: 1, Python: filepath.Join(base, "python_embeded", "python.exe"), Root: root,
-		Workflows: root, Output: filepath.Join(modelsRoot, "NativeLauncherPreview", "output"), ReadyTimeout: 100, JobTimeout: 300, portable: true}
+		Workflows: root, Output: filepath.Join(models, "NativeLauncherPreview", "output"), ReadyTimeout: 100, JobTimeout: 300, portable: true}
 }

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430">
+  <defs>
+    <style>
+      .t { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif; }
+      .m { font-family: "Cascadia Code", "Consolas", monospace; }
+    </style>
+  </defs>
+  <rect x="8" y="8" width="944" height="414" rx="14" fill="#0f1218" stroke="#343e52" stroke-width="1.5"/>
+  <text x="32" y="44" class="t" fill="#ecf0f8" font-size="20" font-weight="700">手机远程控制与首问自动唤醒</text>
+  <text x="32" y="68" class="t" fill="#98a4b8" font-size="13">模型卸载待机时，远程发来第一条真实问题自动唤醒；百分比为阶段刻度（非已读字节）</text>
+  <line x1="32" y1="84" x2="928" y2="84" stroke="#2a3344" stroke-width="1"/>
+  <rect x="32" y="104" width="282" height="210" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="60" cy="132" r="13" fill="#64748b"/>
+  <text x="60" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">1</text>
+  <text x="82" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">常关（仅手动）</text>
+  <text x="50" y="170" class="t" fill="#b8c4d8" font-size="13">• 远程请求不自动加载模型</text>
+  <text x="50" y="194" class="t" fill="#b8c4d8" font-size="13">• 仅手动加载就绪后提供服务</text>
+  <text x="50" y="218" class="t" fill="#b8c4d8" font-size="13">• 适合临时关闭远程算力</text>
+  <rect x="48" y="270" width="250" height="28" rx="7" fill="#1e2532" stroke="#64748b" stroke-width="1"/>
+  <text x="58" y="289" class="m" fill="#ecf0f8" font-size="12">档位：常关</text>
+  <rect x="339" y="104" width="282" height="210" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="367" cy="132" r="13" fill="#3b82f6"/>
+  <text x="367" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">2</text>
+  <text x="389" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">自定义（推荐）</text>
+  <text x="357" y="170" class="t" fill="#b8c4d8" font-size="13">• 可设空闲 1~120 分钟自动卸载</text>
+  <text x="357" y="194" class="t" fill="#b8c4d8" font-size="13">• 可选手动卸载是否暂停唤醒</text>
+  <text x="357" y="218" class="t" fill="#b8c4d8" font-size="13">• 可选游戏时是否暂停自动加载</text>
+  <rect x="355" y="270" width="250" height="28" rx="7" fill="#1e2532" stroke="#3b82f6" stroke-width="1"/>
+  <text x="365" y="289" class="m" fill="#ecf0f8" font-size="12">档位：自定义</text>
+  <rect x="646" y="104" width="282" height="210" rx="12" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <circle cx="674" cy="132" r="13" fill="#22c55e"/>
+  <text x="674" y="137" text-anchor="middle" class="t" fill="#ffffff" font-size="13" font-weight="700">3</text>
+  <text x="696" y="138" class="t" fill="#ecf0f8" font-size="15" font-weight="700">常开（随时待命）</text>
+  <text x="664" y="170" class="t" fill="#b8c4d8" font-size="13">• 卸载后下次授权首问自动加载</text>
+  <text x="664" y="194" class="t" fill="#b8c4d8" font-size="13">• 网关与共享保持常驻</text>
+  <text x="664" y="218" class="t" fill="#b8c4d8" font-size="13">• 使用聊天密钥（非控制密钥）</text>
+  <rect x="662" y="270" width="250" height="28" rx="7" fill="#1e2532" stroke="#22c55e" stroke-width="1"/>
+  <text x="672" y="289" class="m" fill="#ecf0f8" font-size="12">档位：常开</text>
+  <rect x="32" y="330" width="896" height="72" rx="10" fill="#171c26" stroke="#343e52" stroke-width="1"/>
+  <text x="48" y="352" class="t" fill="#ecf0f8" font-size="13">冷启动阶段刻度示例（2 秒流式心跳 · 仅冷启动显示，热请求静默）：</text>
+  <rect x="48" y="364" width="136" height="28" rx="6" fill="#1e2532" stroke="#64748b" stroke-width="1"/>
+  <text x="60" y="383" class="t" fill="#ecf0f8" font-size="12">0% 排队</text>
+  <rect x="198" y="364" width="136" height="28" rx="6" fill="#1e2532" stroke="#3b82f6" stroke-width="1"/>
+  <text x="210" y="383" class="t" fill="#ecf0f8" font-size="12">25% 开始加载</text>
+  <rect x="370" y="364" width="136" height="28" rx="6" fill="#1e2532" stroke="#3b82f6" stroke-width="1"/>
+  <text x="382" y="383" class="t" fill="#ecf0f8" font-size="12">50% 生成配置</text>
+  <rect x="542" y="364" width="160" height="28" rx="6" fill="#1e2532" stroke="#06b6d4" stroke-width="1"/>
+  <text x="554" y="383" class="t" fill="#ecf0f8" font-size="12">75% 引擎端口就绪</text>
+  <rect x="748" y="364" width="136" height="28" rx="6" fill="#1e2532" stroke="#22c55e" stroke-width="1"/>
+  <text x="760" y="383" class="t" fill="#ecf0f8" font-size="12">100% 完整就绪</text>
+</svg>

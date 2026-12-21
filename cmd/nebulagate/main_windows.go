@@ -943,6 +943,8 @@ func (a *application) renderTextStatus() {
 		status += " · " + hint
 		if a.reason != "" {
 			status = "● " + a.reason + " · " + hint
+		} else if _, _, guide := homePrompts(len(a.homeText), len(a.homeVersions)); guide != "" && a.model.Phase != "failed" {
+			status = "● " + guide
 		}
 	} else if a.model.Phase == "ready" && a.idleLimit() > 0 {
 		status = fmt.Sprintf("●  已就绪 · 空闲 %d/%d 分钟 · %s", int(slots.activity.idle(time.Now())/time.Minute), a.wake.policy().Idle, a.model.Model)

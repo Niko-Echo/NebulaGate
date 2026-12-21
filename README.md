@@ -3,8 +3,19 @@
   <h1>NebulaGate</h1>
   <p>在 Windows 上管理本地文字模型、按需绘图、实时监控、自动唤醒与远程控制。</p>
   <p><strong>Windows 10 x64</strong> · Go / Win32 · 中文界面</p>
-  <a href="#开始使用">开始使用</a> · <a href="#从源码构建">从源码构建</a> · <a href="./CHANGELOG.md">变更摘要</a> · <a href="./docs/REMOTE-WAKE.md">首问唤醒</a> · <a href="./docs/PASEO-WAI.md">WAI 绘图</a> · <a href="./plugins/README.md">Mac 进度插件</a>
+  <a href="#图文教程导航">图文教程</a> · <a href="#开始使用">开始使用</a> · <a href="#从源码构建">从源码构建</a> · <a href="./CHANGELOG.md">变更摘要</a> · <a href="./docs/REMOTE-WAKE.md">首问唤醒</a> · <a href="./docs/PASEO-WAI.md">WAI 绘图</a> · <a href="./plugins/README.md">Mac 进度插件</a>
 </div>
+
+## 图文教程导航
+
+新手建议按顺序阅读，每篇均配有流程与界面示意图：
+
+| 教程 | 适合场景 |
+| --- | --- |
+| [① 5 分钟快速上手（本机聊天）](./docs/guides/01-quickstart.md) | 首次安装：准备引擎 → 导入模型 → 一键加载并接入客户端 |
+| [② 按需绘图与视觉配置（ComfyUI + WAI）](./docs/guides/02-image-generation.md) | 目录放置、自动/共存/独占显存模式、区域控制与参考图 |
+| [③ 手机远程控制与首问自动唤醒](./docs/guides/03-remote-wake.md) | Tailscale 授权、自动唤醒三档、阶段进度条与 Mac 插件 |
+| [④ 游戏让路、实时监控与常见排障](./docs/guides/04-game-monitor-faq.md) | 游戏 EXE 规则、独立 HUD、内存清理与报错速查表 |
 
 ## 功能亮点
 
@@ -34,7 +45,7 @@
 原生界面不依赖 Python。模型管理与视觉/绘图桥接使用 Python，可通过 `NATIVE_PREVIEW_PYTHON`、`NATIVE_PREVIEW_STRATA_CONTROL`、`NATIVE_PREVIEW_BASALT_PYTHON`、`NATIVE_PREVIEW_STRATA_ROOTS` 和 `NATIVE_PREVIEW_BASALT_ROOTS` 指定或补充运行环境与引擎路径。
 
 **本机路径与验收边界**：
-- 部分默认模型库根目录（`cmd/nebulagate/home_choices_windows.go`）、默认引擎探测路径及本地 WD 视觉标签环境（`cmd/nebulagate/vision_windows.go`）仍包含面向开发机 `E:\Strata\...` 的默认值，在无对应目录的机器上需通过环境变量或界面配置调整。
+- 模型根目录、WD 视觉环境与便携 Python/引擎探测现已优先支持环境变量（`NEBULAGATE_MODELS_DIR`、`NEBULAGATE_WD_PYTHON`、`NEBULAGATE_WD_CACHE`）、软件同级目录、用户目录与系统 `PATH`，仅在存在时兼容旧开发机 `E:\Strata\...` 路径。
 - 唤醒进度百分比（`0 / 25 / 50 / 75 / 100`）代表阶段刻度，不表示模型文件已读字节。
 - ControlNet 因本机缺少权重未启用；真实显存占用与出图画质、Mac/iOS 真机加载进度均未完成实机验收；Ledger 长上下文 KV 缓存优化仅在 [实验项目清单](./docs/EXPERIMENTS.md) 登记为暂缓，未实施。
 

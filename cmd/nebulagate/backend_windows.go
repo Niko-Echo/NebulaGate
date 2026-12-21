@@ -27,22 +27,35 @@ var provisionMu sync.Mutex
 
 const gatewayPort = "47834"
 
+const legacyStrata = `E:\Strata`
+
+func existingDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 type backend struct {
 	home, script, python, control, basaltPython, share string
 	operation                                          *modelOperation
 }
 
 func detectBackend(home, local, exeDir string) backend {
+	return detectBackendPaths(home, local, exeDir, legacyStrata)
+}
+
+func detectBackendPaths(home, local, exeDir, legacy string) backend {
 	pack := filepath.Join(local, "Programs", "StrataBasaltLauncher")
 	b := backend{home: home, script: filepath.Join(home, "backend", "launcher.py"),
 		share: filepath.Join(exeDir, "preview-share.exe")}
-	for _, root := range []string{os.Getenv("NATIVE_PREVIEW_STRATA_CONTROL"), `E:\Strata\control`, filepath.Join(pack, "control")} {
+	for _, root := range []string{os.Getenv("NATIVE_PREVIEW_STRATA_CONTROL"), filepath.Join(exeDir, "control"),
+		filepath.Join(legacy, "control"), filepath.Join(pack, "control")} {
 		if root != "" && filepath.IsAbs(root) && regular(filepath.Join(root, "serve", "server.py")) {
 			b.control = root
 			break
 		}
 	}
-	paths := []string{filepath.Join(b.control, "python", "python.exe"),
+	portable := filepath.Join(exeDir, "python", "python.exe")
+	paths := []string{portable, filepath.Join(b.control, "python", "python.exe"),
 		filepath.Join(pack, "python", "python.exe"), filepath.Join(local, "Programs", "Python", "Python312", "python.exe")}
 	if override := os.Getenv("NATIVE_PREVIEW_PYTHON"); override != "" {
 		paths = []string{override}
@@ -53,8 +66,13 @@ func detectBackend(home, local, exeDir string) backend {
 			break
 		}
 	}
-	for _, path := range []string{os.Getenv("NATIVE_PREVIEW_BASALT_PYTHON"), filepath.Join(pack, "python", "python.exe"),
-		`E:\Strata\Modles\basalt-v0.7.0-windows-x64\.venv\Scripts\python.exe`} {
+	if b.python == "" && os.Getenv("NATIVE_PREVIEW_PYTHON") == "" {
+		if path, err := exec.LookPath("python.exe"); err == nil && filepath.IsAbs(path) {
+			b.python = path
+		}
+	}
+	for _, path := range []string{os.Getenv("NATIVE_PREVIEW_BASALT_PYTHON"), portable, filepath.Join(pack, "python", "python.exe"),
+		filepath.Join(legacy, "Modles", "basalt-v0.7.0-windows-x64", ".venv", "Scripts", "python.exe"), b.python} {
 		if filepath.IsAbs(path) && regular(path) {
 			b.basaltPython = path
 			break
@@ -132,7 +150,6 @@ func knownRoots(local, exeDir string) []engineRoot {
 		{filepath.Join(local, "Strata", "components", "shapes", "q4_lite", "engine"), "strata"},
 		{filepath.Join(pack, "components", "shapes", "q4_lite", "engine"), "strata"},
 		{filepath.Join(work, "strata-0177", "engine"), "strata"},
-		{`E:\Strata\Modles`, "basalt"},
 		{filepath.Join(pack, "basalt"), "basalt"},
 		{filepath.Join(work, "basalt-071-test", "release"), "basalt"},
 	}
@@ -142,6 +159,11 @@ func knownRoots(local, exeDir string) []engineRoot {
 				roots = append(roots, engineRoot{root, engine})
 			}
 		}
+		roots = append(roots, engineRoot{filepath.Join(exeDir, "engines", engine), engine},
+			engineRoot{filepath.Join(local, "NebulaGate", "engines", engine), engine})
+	}
+	if legacy := filepath.Join(legacyStrata, "Modles"); existingDir(legacy) {
+		roots = append(roots, engineRoot{legacy, "basalt"})
 	}
 	return roots
 }

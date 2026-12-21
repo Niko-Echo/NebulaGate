@@ -322,15 +322,15 @@ func (g *nativeGateway) tag(ctx context.Context, data []byte) (text string, resu
 	if mode == "关" {
 		return "", errors.New("WD 已在图片高级设置中关闭")
 	}
-	const python = `E:\Strata\vision-env\wd\Scripts\python.exe`
-	if !regular(python) || g.worker == nil || g.provision() != nil {
+	python, cache := wdPaths(g.home, legacyStrata)
+	if !regular(python) || g.worker == nil || g.provision() != nil || os.MkdirAll(cache, 0700) != nil {
 		return "", errors.New("Local WD CPU environment unavailable.")
 	}
 	return g.withTagReceipt(ctx, func(ctx context.Context) (string, error) {
 		ran = true
 		cmd := exec.CommandContext(ctx, python, "-I", "-B", filepath.Join(filepath.Dir(g.script), "wd_worker.py"), threshold)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		cmd.Env = append(os.Environ(), `TEMP=E:\Strata\vision-env\cache`, `TMP=E:\Strata\vision-env\cache`, "CUDA_VISIBLE_DEVICES=-1")
+		cmd.Env = append(os.Environ(), "TEMP="+cache, "TMP="+cache, "CUDA_VISIBLE_DEVICES=-1")
 		cmd.Stdin = io.MultiReader(strings.NewReader(strconv.FormatInt(time.Now().UnixMilli(), 10)+"\n"), bytes.NewReader(data))
 		out, err := cmd.Output()
 		if err != nil || !json.Valid(out) {
@@ -338,6 +338,23 @@ func (g *nativeGateway) tag(ctx context.Context, data []byte) (text string, resu
 		}
 		return string(out), nil
 	})
+}
+
+func wdPaths(home, legacy string) (python, cache string) {
+	base := filepath.Join(home, "vision-env")
+	python = os.Getenv("NEBULAGATE_WD_PYTHON")
+	if !filepath.IsAbs(python) {
+		interpreter := filepath.Join("wd", "Scripts", "python.exe")
+		python = filepath.Join(base, interpreter)
+		if old := filepath.Join(legacy, "vision-env"); !regular(python) && regular(filepath.Join(old, interpreter)) {
+			base, python = old, filepath.Join(old, interpreter)
+		}
+	}
+	cache = os.Getenv("NEBULAGATE_WD_CACHE")
+	if !filepath.IsAbs(cache) {
+		cache = filepath.Join(base, "cache")
+	}
+	return
 }
 
 func (g *nativeGateway) withTagReceipt(ctx context.Context, run func(context.Context) (string, error)) (string, error) {
