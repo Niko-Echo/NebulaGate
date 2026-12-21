@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/home.png" alt="NebulaGate 主界面首页：文字与绘图模型调度、实时资源监控、本机与 Tailscale 远程网关、自动唤醒待命与内存清理读数" width="818"><br>
+  <img src="./docs/screenshots/home.png" alt="NebulaGate 主界面首页：文字与绘图模型调度、实时资源监控、本机与 Tailscale 远程网关、自动唤醒待命与内存清理读数" width="660"><br>
   <sub>NebulaGate 主界面 · 文字与绘图调度、实时监控、远程网关与自动唤醒待命（远程地址已脱敏）</sub>
 </p>
 
@@ -46,7 +46,7 @@
 - **实时看清资源**：30 分钟 5 秒环形监控历史、异常前后 30 秒上下文、模型盘实时读写（MB/s）与独立桌面 HUD。
 
 <p align="center">
-  <img src="./docs/screenshots/monitor.png" alt="NebulaGate 实时监控界面：CPU、内存、GPU、显存、磁盘读写延迟与推理速率" width="818"><br>
+  <img src="./docs/screenshots/monitor.png" alt="NebulaGate 实时监控界面：CPU、内存、GPU、显存、磁盘读写延迟与推理速率" width="660"><br>
   <sub>实时监控详情页 · 实时 / 30 分钟历史 / 硬件信息 / 独立 HUD 与游戏监测入口</sub>
 </p>
 
@@ -54,12 +54,12 @@
 <summary>展开查看：模型库与引擎库界面（原尺寸高清）</summary>
 
 <p align="center">
-  <img src="./docs/screenshots/models.png" alt="NebulaGate 模型库界面" width="818"><br>
+  <img src="./docs/screenshots/models.png" alt="NebulaGate 模型库界面" width="660"><br>
   <sub>模型库 · 文字与绘图模型分类管理、原路径校验与自定义名称</sub>
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/engines.png" alt="NebulaGate 引擎库界面" width="818"><br>
+  <img src="./docs/screenshots/engines.png" alt="NebulaGate 引擎库界面" width="660"><br>
   <sub>引擎库 · Strata / Basalt / ComfyUI 多版本扫描、导入与切换</sub>
 </p>
 
@@ -77,7 +77,7 @@
 **平时卸载省电，发来第一条消息再自动唤醒；开游戏自动让路，退游后按原状态恢复。**
 
 <p align="center">
-  <img src="./docs/screenshots/settings.png" alt="NebulaGate 设置页：Windows 内存清理、游戏联动、Tailscale 远程共享与自动唤醒、HUD 常规设置" width="818"><br>
+  <img src="./docs/screenshots/settings.png" alt="NebulaGate 设置页：Windows 内存清理、游戏联动、Tailscale 远程共享与自动唤醒、HUD 常规设置" width="660"><br>
   <sub>设置页总览 · 授权内存清理、游戏联动、Tailscale 自动唤醒三档与 HUD 常规选项</sub>
 </p>
 
