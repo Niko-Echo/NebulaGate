@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"time"
 )
 
@@ -27,7 +28,36 @@ func (g *nativeGateway) serveWakeStatus(w http.ResponseWriter, r *http.Request) 
 	now := time.Now()
 	resp := wakeStatusResponse{Schema: 1, State: "unavailable", Mode: "off"}
 
-	// 1. Check live ready backend first (works even without UI wakeApp).
+	// An old engine may still answer probes during manual replacement.
+	if a := g.wakeApp; a != nil {
+		if op := a.wake.manual.Load(); op != nil && !op.canceled.Load() {
+			v := op.curve.view(filepath.Join(g.stateDir(), op.next), op.since, now, 0)
+			if a.wake.manual.Load() == op && !op.canceled.Load() {
+				resp.State, resp.Mode, resp.Stage, resp.Percent, resp.Elapsed = "waking", a.wake.policy().Mode, v.stage, v.percent, v.elapsed
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
+		}
+	}
+	// Pin the snapshot to the batch that owns this request. Once it ends
+	// discard any in-flight read and consult the validated backend below.
+	if a := g.wakeApp; a != nil {
+		a.wake.mu.Lock()
+		active := a.wake.active
+		a.wake.mu.Unlock()
+		if active != nil {
+			v := active.indicator(now, 0)
+			a.wake.mu.Lock()
+			current := a.wake.active == active
+			a.wake.mu.Unlock()
+			if current {
+				resp.State, resp.Mode, resp.Stage, resp.Percent, resp.Elapsed = "waking", a.wake.policy().Mode, v.stage, v.percent, v.elapsed
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			}
+		}
+	}
+	// Check live ready backend (works even without UI wakeApp).
 	if port, _, _, _ := g.gatewayChatTarget(); port != 0 && port != g.port {
 		resp.State = "ready"
 		resp.Percent = 100
@@ -45,26 +75,9 @@ func (g *nativeGateway) serveWakeStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	resp.Mode = a.wake.policy().Mode
 
-	// 2. Active remote wake batch (thread-safe read, waiting count omitted for session privacy).
 	a.wake.mu.Lock()
-	active := a.wake.active
 	cooldown := time.Until(a.wake.cooldown)
-	var stage string
-	var pct, elapsed int
-	if active != nil {
-		stage, pct = active.step()
-		elapsed = max(0, int(now.Sub(active.since).Seconds()))
-	}
 	a.wake.mu.Unlock()
-
-	if active != nil {
-		resp.State = "waking"
-		resp.Stage = stage
-		resp.Percent = pct
-		resp.Elapsed = elapsed
-		_ = json.NewEncoder(w).Encode(resp)
-		return
-	}
 
 	// 3. Local manual/replay load in progress on the host (read via short UI queue hop, fallback safe).
 	type localSnap struct {
@@ -82,7 +95,7 @@ func (g *nativeGateway) serveWakeStatus(w http.ResponseWriter, r *http.Request) 
 		}
 		st, hint := a.wakeStandby()
 		ch <- localSnap{
-			ind:    a.loadView,
+			ind:    a.loading(time.Now()),
 			state:  st,
 			detail: hint,
 			phase:  a.model.Phase,

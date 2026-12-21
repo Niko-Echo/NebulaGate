@@ -38,6 +38,7 @@ engines/
 *.json*
 !/cmd/nebulagate/wai-v17.json
 !/tests/vision-opencode.json
+!/plugins/opencode-wake/package.json
 !/plugins/opencode-wake/tsconfig.json
 !/plugins/paseo-wake-progress/package.json
 !/plugins/paseo-wake-progress/paseo-plugin.json

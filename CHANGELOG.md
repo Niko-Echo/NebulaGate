@@ -2,6 +2,12 @@
 
 本文档汇总自发布基线 `7dde028` 以来同步至源码仓库的主要更新，并明确区分已实现/离线测试范围与尚未真机实证的边界。
 
+## 2026-12-21 · 动态加载估算、平滑进度与 Mac 38 插件（第一批）
+- **主机动态加载历史预测与平滑进度**：新增 `load_timing_windows.go`、`load_motion_windows.go` 及配套单测，基于历史加载耗时动态估算进度并平滑推进；修复 `advanced_panel_windows.go` 重载就绪后的状态同步。
+- **手机远程面板平滑动画**：更新 `internal/remote/panel.html` 并新增 `internal/remote/panel_motion_test.mjs`。
+- **Mac 端 Wake 38 smooth-fix 插件**：适配 Mac OpenCode Desktop 2.4.4（`package.json`、`server.js`、`gui-experimental.cjs`）与 Paseo 0.21.5（加载中在聊天底部独立显示，刚就绪时移至回答上方、约 350ms 补满并在 100% 停留约 1.1s 自动收起）；更新 `plugins/Install.command`、`plugins/README.md` 与 `plugins/test-wake.mjs`。
+- **离线桥接测试复现验证**：核实 `cmd/nebulagate/bridge/wincache.py` 由 `./build.ps1 -BridgeOnly` 从 `runtime-src/preview_cache.py` 生成；先执行 `./build.ps1 -BridgeOnly` 后，`TestForceOwnedInferenceTree` 与 `tests/test_cache_bridge.py` 均可在发布树完整离线通过。
+
 ## 1. Windows 桌面主程序、监控与存储
 - **模型与引擎解耦、托盘与状态视觉**：完善模型库/引擎库管理、自定义存储路径、品牌托盘摘要及状态行视觉区分（就绪、待命、加载、暂停、异常与进度条）。
 - **实时监控与 HUD 增强**：新增 30 分钟 5 秒环形内存历史（`monitor_history_windows.go`）、异常事件前后 30 秒上下文追踪（`monitor_events_windows.go`）、模型盘读写异常与上下文标记（`monitor_disk_windows.go`、`monitor_disk_context_windows.go`）及 HUD 数字防抖与降频隐藏。

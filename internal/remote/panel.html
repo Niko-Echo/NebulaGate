@@ -6,21 +6,78 @@
 <script>
 const el=id=>document.getElementById(id);let busy=false,watch=false,fast=false,last=0;
 el('info').after(el('prog'),el('resume'));
+// Local animation only. No frame requests data or delays the host's reply.
+let motion=null,frame=0,epoch=0,requested=false,previous='';
+function resetBar(){
+ if(frame)cancelAnimationFrame(frame);
+ frame=0;motion=null;el('prog').hidden=true;el('fill').value=0;
+}
+function draw(now){
+ const m=motion;
+ if(!m)return;
+ let label=m.stage;
+ if(m.end!==null){
+  const age=Math.max(0,now-m.end);
+  if(age>=1350){resetBar();return}
+  m.value=age>=350?100:Math.max(m.value,100-(100-m.from)*(1-age/350)**2);
+  label='已就绪';
+ }else{
+  if(now-m.seen>=5500){resetBar();return}
+  const t=Math.max(0,now-m.at)/1000;
+  m.value=Math.min(99.5,Math.max(m.value,m.from+(m.target-m.from)*(1-Math.exp(-t/.24))+.95*(1-Math.exp(-t/1.6))));
+ }
+ const fill=el('fill'),meta=el('pmeta');
+ const pct=m.end!==null&&now-m.end>=350?100:Math.min(99,Math.floor(m.value));
+ const text=`${label} · 阶段 ${pct}%（非字节） · ${m.elapsed}s`+(m.wait?` · ${m.wait} 个等待`:'');
+ if(Math.abs(fill.value-m.value)>.005||pct===100&&fill.value!==100)fill.value=m.value;
+ if(meta.textContent!==text)meta.textContent=text;
+ if(!frame)frame=requestAnimationFrame(t=>{frame=0;draw(t)});
+}
+function observe(s){
+ const now=performance.now(),p=s.wake_percent,e=s.wake_elapsed||0;
+ // A very fast cold start may cross both milestones between two polls.
+ if((requested||previous==='standby')&&!motion&&s.wake_state==='ready'&&p===100){
+  motion={target:1,from:1,value:1,at:now,end:null,seen:now,elapsed:e,stage:'启动准备'};
+  el('prog').hidden=false;
+ }
+ requested=false;
+ previous=s.wake_state;
+ if(s.wake_state==='waking'&&Number.isInteger(p)&&p>0&&p<100){
+  if(!motion||motion.end!==null||e<motion.elapsed||p<motion.target||now-motion.seen>=5500){
+   resetBar();
+   motion={target:p,from:p,value:p,at:now,end:null};
+   el('prog').hidden=false;
+  }else if(p>motion.target){
+   draw(now);
+   Object.assign(motion,{target:p,from:motion.value,at:now});
+  }
+  Object.assign(motion,{stage:s.wake_stage||'加载中',elapsed:e,wait:s.wake_waiting||0,seen:now});
+ }else if(s.wake_state==='ready'&&motion){
+  if(motion.end===null){
+   draw(now);
+   if(!motion)return;
+   Object.assign(motion,{from:motion.value,end:now,elapsed:Math.max(e,motion.elapsed),wait:0});
+  }
+ }else{resetBar();return}
+ draw(now);
+}
 async function run(Action){
 if(busy)return;
 const Model=Action==='status'?'':el('models').value;
 if(Action!=='status'&&!confirm(Action==='resume_wake'?'恢复自动唤醒？':(Action==='load'?'加载 ':'卸载 ')+Model+'？'))return;
+const token=epoch;
+if(Action!=='status')resetBar();
 busy=true;el('load').disabled=el('stop').disabled=true;if(!watch||Action!=='status')el('info').textContent='请求中…';
 try{
 let r=await fetch('/control/v1',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+el('k').value.trim(),'Content-Type':'application/json'},body:JSON.stringify({Action,Model})});
 if(!r.ok)throw Error(r.status===401?'密钥无效':'主机忙或操作不可用，请刷新');
-let s=await r.json();watch=s.Host.startsWith('Windows');el('host').textContent=s.Host;el('info').textContent=s.Phase+(s.Running?.length?'\n运行中：'+s.Running.join(' / '):'');
-fast=s.wake_state==='waking';el('prog').hidden=!s.wake_percent;el('resume').hidden=!s.can_resume;
-if(s.wake_percent){el('fill').value=s.wake_percent;el('pmeta').textContent=`${s.wake_stage} · 阶段 ${s.wake_percent}%（非字节） · ${s.wake_elapsed||0}s`+(s.wake_waiting?` · ${s.wake_waiting} 个等待`:'')}
+let s=await r.json();if(token!==epoch)return;watch=s.Host.startsWith('Windows');el('host').textContent=s.Host;el('info').textContent=s.Phase+(s.Running?.length?'\n运行中：'+s.Running.join(' / '):'');
+fast=s.wake_state==='waking';observe(s);el('resume').hidden=!s.can_resume;
+if(Action==='load'&&watch&&!motion)requested=true;
 let m=el('models'),prev=m.value;m.replaceChildren(...s.Models.map(x=>new Option(x,x)));if(s.Models.includes(prev))m.value=prev;
 function update(){el('load').disabled=!s.CanLoad||!m.value;el('stop').disabled=!s.CanUnload||!(s.Running||[]).includes(m.value)}m.onchange=update;update()
-}catch(e){watch=false;el('resume').hidden=el('prog').hidden=true;el('info').textContent=e.message;el('models').onchange=null}finally{busy=false}}
+}catch(e){if(token!==epoch)return;previous='';requested=watch=false;resetBar();el('resume').hidden=true;el('info').textContent=e.message;el('models').onchange=null}finally{busy=false}}
 el('refresh').onclick=()=>run('status');el('load').onclick=()=>run('load');el('stop').onclick=()=>run('unload');
 el('resume').onclick=()=>run('resume_wake');
-el('k').oninput=()=>{watch=false;el('resume').hidden=el('prog').hidden=true};setInterval(()=>{if(watch&&!busy&&!document.hidden&&document.activeElement!==el('models')&&Date.now()-last>=(fast?950:1950)){last=Date.now();run('status')}},1000);</script></html>
+el('k').oninput=()=>{epoch++;previous='';requested=watch=false;resetBar();el('resume').hidden=true};setInterval(()=>{if(watch&&!busy&&!document.hidden&&document.activeElement!==el('models')&&Date.now()-last>=(fast?950:1950)){last=Date.now();run('status')}},1000);</script></html>
 

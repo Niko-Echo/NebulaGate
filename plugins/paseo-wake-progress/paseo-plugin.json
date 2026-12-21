@@ -9,6 +9,6 @@
     }
   },
   "requirements": {
-    "paseo": ">=0.22.1"
+    "paseo": ">=0.21.5"
   }
 }

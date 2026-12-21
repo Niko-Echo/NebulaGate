@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHookContext } from "@getpaseo/plugin/server"; type PaseoApi = PluginHookContext["paseo"];
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { wakePluginSettings, watchWakeProgress, type WakeProgressEvent } from "./shared/contracts.js";
 import {
@@ -82,7 +82,7 @@ export default function contribute(server: PluginServerContext) {
 
   function maybeStartAgentPoll(agentId: string, paseoApi?: PaseoApi) {
     const entry = turns.get(agentId);
-    if (!enabled || !entry || !entry.running || entry.subscribers.size === 0) {
+    if (!enabled || !entry || !entry.running) {
       return;
     }
     if (pollControllers.has(agentId)) {
@@ -123,7 +123,7 @@ export default function contribute(server: PluginServerContext) {
       const until = Date.now()+195000;
       while (enabled && !ctrl.signal.aborted && Date.now()<until) {
         const current = turns.get(agentId);
-        if (!current || !current.running || current.subscribers.size === 0) {
+        if (!current || (!current.running && current.lastEvent?.phase !== "waking")) {
           break;
         }
         const probe = await fetchWakeStatus(creds, ctrl.signal);
@@ -131,13 +131,18 @@ export default function contribute(server: PluginServerContext) {
 
         if (probe.ok && probe.data.state === "standby" && !tracker.sawColdStart) {
           standbyTicks += 1;
-          // If still in standby after ~4.5 seconds, this agent turn isn't hitting NebulaGate. Stop polling!
-          if (standbyTicks >= 3) {
+          // Allow time for OpenCode session startup.
+          if (standbyTicks >= 10) {
             break;
           }
         }
 
         const { event, stopPolling } = stepColdTracker(tracker, agentId, probe);
+        console.info("[wake]",probe.ok ? probe.data.state : probe.status, event?.phase ?? "-",event?.percent ?? "-",event?.elapsedSec ?? "-",current.subscribers.size);
+        if (!current.running && event?.phase !== "ready_flash") {
+          stopAgentPoll(agentId,true);
+          break;
+        }
         if (event) {
           broadcast(agentId, event);
         }
@@ -160,6 +165,7 @@ export default function contribute(server: PluginServerContext) {
   const offTurnBefore = server.addHook("agent.turn.before", async ({ agent, turnId }, { paseo }) => {
     if (agent.background) return;
     const entry = getOrCreateEntry(agent.id);
+    if (entry.lastEvent?.phase === "waking") stopAgentPoll(agent.id,true);
     entry.running = true;
     entry.turnId = turnId;
     entry.provider = agent.provider;
@@ -169,12 +175,14 @@ export default function contribute(server: PluginServerContext) {
     maybeStartAgentPoll(agent.id, paseo);
   });
 
-  const offTurnAfter = server.addHook("agent.turn.after", async ({ agent }) => {
+  const offTurnAfter = server.addHook("agent.turn.after", async ({ agent, turnId }) => {
     const entry = turns.get(agent.id);
+    if (entry?.turnId && entry.turnId !== turnId) return;
     if (!entry) return;
     entry.running = false;
     entry.turnId = null;
-    stopAgentPoll(agent.id, true);
+    if (entry.lastEvent?.phase === "waking" && pollControllers.has(agent.id)) return;
+    stopAgentPoll(agent.id, entry.lastEvent?.phase !== "ready_flash");
   });
 
   const offCloseAfter = server.addHook("agent.close.after", async ({ agent }) => {
@@ -224,7 +232,7 @@ export default function contribute(server: PluginServerContext) {
       const current = turns.get(agentId);
       if (current) {
         current.subscribers.delete(listener);
-        if (current.subscribers.size === 0) {
+        if (current.subscribers.size === 0 && !current.running) {
           stopAgentPoll(agentId, false);
           if (!current.running) {
             turns.delete(agentId);

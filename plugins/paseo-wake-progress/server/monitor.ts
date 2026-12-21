@@ -1,3 +1,18 @@
+import {get as secureGet} from "node:https";
+import {get as localGet} from "node:http";
+function directStatus(url:string, token:string, signal:AbortSignal):Promise<{status:number,data:RawGatewayWakeStatus}> {
+  return new Promise((resolve,reject)=>{
+    const get=url.startsWith("https:")?secureGet:localGet;
+    const req=get(url,{agent:false,signal,headers:{Authorization:"Bearer "+token,Accept:"application/json"}},res=>{
+      let body="";
+      res.setEncoding("utf8");
+      res.on("data",part=>{body+=part;if(body.length>16384)req.destroy(new Error("status too large"))});
+      res.on("error",reject);
+      res.on("end",()=>{try{resolve({status:res.statusCode||0,data:res.statusCode===200?JSON.parse(body):{}})}catch(e){reject(e)}});
+    });
+    req.on("error",reject);
+  });
+}
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -81,7 +96,9 @@ function extractOpenCodeProviderCreds(configObj: unknown): {
   let chosenKeyFile: string | undefined;
   const providerIds: string[] = [];
 
+  const target = providers.launcher ? "launcher" : String(root.model ?? "").split("/")[0];
   for (const [providerId, entry] of Object.entries(providers)) {
+    if (!target || providerId !== target) continue;
     if (!entry || typeof entry !== "object") continue;
     const rec = entry as Record<string, unknown>;
     const options = (rec.options ?? rec.settings ?? {}) as Record<string, unknown>;
@@ -116,8 +133,8 @@ export function isAgentTargetingNebulaGate(
   creds: Pick<HostGatewayCredentials, "matchedOpenCodeProviders">,
 ): boolean {
   const provider = (agent.provider ?? "").trim().toLowerCase();
-  const model = agent.model?.trim() || "";
-  return provider === "opencode" && model.includes("/") &&
+  const model = (provider.startsWith("opencode/") ? provider.slice(9) : agent.model?.trim() || "").replace(/^opencode\//,"");
+  return (provider === "opencode" || provider.startsWith("opencode/")) && model.includes("/") &&
     creds.matchedOpenCodeProviders.includes(model.split("/")[0]);
 }
 
@@ -152,26 +169,15 @@ export async function resolveHostCredentials(): Promise<HostGatewayCredentials |
 export async function fetchWakeStatus(
   creds: HostGatewayCredentials,
   signal: AbortSignal,
-  fetchImpl: typeof fetch = fetch,
+
 ): Promise<{ ok: true; data: RawGatewayWakeStatus } | { ok: false; status: number; disconnected: boolean }> {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   signal.addEventListener("abort", onAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(), 3500);
   try {
-    const res = await fetchImpl(`${creds.baseV1Url}/wake/status`, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${creds.bearerToken}`,
-        Accept: "application/json",
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return { ok: false, status: res.status, disconnected: false };
-    }
-    const json = (await res.json()) as RawGatewayWakeStatus;
+    const {status,data:json}=await directStatus(creds.baseV1Url+"/wake/status",creds.bearerToken,controller.signal);
+    if(status!==200)return {ok:false,status,disconnected:false};
     if (json?.schema !== 1) return {ok:false,status:404,disconnected:false};
     return { ok: true, data: json };
   } catch {
@@ -276,7 +282,7 @@ export function stepColdTracker(
       case "waking":
         tracker.sawColdStart = true;
         nextPhase = "waking";
-        percent = Math.min(99, Math.max(10, Number(raw.percent ?? 10) | 0));
+        percent = Math.min(99, Math.max(0, Number(raw.percent ?? 0) | 0));
         stage = String(raw.stage || "加载模型").slice(0, 48);
         elapsed = Math.max(0, Number(raw.elapsed ?? 0) | 0);
         break;

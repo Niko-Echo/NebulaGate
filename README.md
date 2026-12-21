@@ -84,7 +84,7 @@
 </td>
 </tr>
 </table>
-<sub>注：冷启动进度百分比为阶段刻度，不代表模型文件已读字节。</sub>
+<sub>注：冷启动百分比基于主机历史加载耗时动态估算并平滑插值（非模型文件已读字节）；Paseo 刚就绪时进度条会移到回答上方补满后自动收起。</sub>
 </div>
 
 <br>
@@ -180,6 +180,6 @@ docs/               图文教程、截图与技术文档
 <br>
 
 > [!NOTE]
-> **当前边界** · 唤醒进度是阶段刻度而非字节进度 · ControlNet 缺权重默认不启用 · Paseo Mac/iOS 冷启动进度已完成实录，OpenCode Desktop GUI 插件与真实显存画质对比仍待进一步实机验收 · Ledger 仅登记为暂缓实验
+> **当前边界** · 唤醒进度为主机动态估算与客户端平滑插值（非已读字节） · ControlNet 缺权重默认不启用 · Paseo Mac/iOS 冷启动进度已完成实录，OpenCode Desktop 2.4.4（38 版）与真实显存画质仍待进一步实机验收 · Ledger 仅登记为暂缓实验
 
 <div align="center"><sub>NebulaGate · 为一台常开的 Windows 显卡而写</sub></div>

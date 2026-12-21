@@ -498,6 +498,7 @@ func (d *advancedPanel) startApply(v settings, reload bool) {
 			}
 			if reload && !d.image {
 				if err == nil && request.operation != nil && !request.operation.canceled.Load() && !a.forcing {
+					a.model = serviceStatus{Phase: "ready", Model: request.binding.Name, Run: request.operation.next}
 					a.wake.resumeAuto()
 				}
 				d.observed, d.observation = advancedObserved{}, nil

@@ -35,12 +35,11 @@ func (a *application) loading(now time.Time) loadIndicator {
 	}
 	w.mu.Unlock()
 	if b != nil {
-		stage, n := b.step()
 		a.loadSince = b.since
 		if a.modelOp != nil {
 			a.loadRun = a.modelOp.next
 		}
-		return loadIndicator{stage, n, int(now.Sub(b.since).Seconds()), waiting}
+		return b.indicator(now, waiting)
 	}
 	id := a.model.Run
 	if op := a.modelOp; op != nil && op.next != "" && !op.canceled.Load() && !a.forcing {
@@ -51,11 +50,12 @@ func (a *application) loading(now time.Time) loadIndicator {
 	} else if a.model.Phase != "starting" && a.model.Phase != "loading" {
 		if a.model.Phase == "ready" && a.loadRun == id && id != "" && !a.loadSince.IsZero() {
 			a.readyElapsed = int(now.Sub(a.loadSince).Seconds())
+			a.readyRun = id
 			a.readyUntil = now.Add(4 * time.Second)
 		}
 		a.loadRun = ""
 		a.loadSince = time.Time{}
-		if a.model.Phase == "ready" && now.Before(a.readyUntil) {
+		if a.model.Phase == "ready" && a.readyRun == id && now.Before(a.readyUntil) {
 			return loadIndicator{"已就绪", 100, a.readyElapsed, 0}
 		}
 		if a.model.Phase != "ready" {
@@ -69,11 +69,11 @@ func (a *application) loading(now time.Time) loadIndicator {
 		return loadIndicator{}
 	}
 	a.loadRun = id
-	batch := wakeBatch{}
 	dir := filepath.Join(a.backend.stateDir(), id)
-	batch.run.Store(&dir)
-	stage, n := batch.step()
-	return loadIndicator{stage, n, int(now.Sub(a.loadSince).Seconds()), 0}
+	if op := a.modelOp; op != nil && op.next == id {
+		return op.curve.view(dir, a.loadSince, now, 0)
+	}
+	return a.manualCurve.view(dir, a.loadSince, now, 0)
 }
 
 func (a *application) wakeStandby() (string, string) {

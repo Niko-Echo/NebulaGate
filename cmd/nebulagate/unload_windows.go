@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 // The UI owns one manual operation. next is reserved before waiting for
 // streams, validation or a detached supervisor; a reload has both IDs.
 type modelOperation struct {
+	learnOnce      sync.Once
+	curve          loadCurve
 	since          time.Time
 	previous, next string
 	canceled       atomic.Bool
@@ -38,6 +41,13 @@ func (a *application) beginModel(load bool) *modelOperation {
 	}
 	if load {
 		op.next = newRunID()
+		a.readyUntil = time.Time{}
+		a.loadRun, a.loadSince = op.next, op.since
+		if a.wakeOp != nil {
+			a.loadSince = a.wakeOp.since
+		} else {
+			a.wake.manual.Store(op)
+		}
 	}
 	a.modelOp = op
 	a.modelGeneration++

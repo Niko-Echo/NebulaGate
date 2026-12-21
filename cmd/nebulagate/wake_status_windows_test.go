@@ -131,7 +131,7 @@ func TestWakeStatusReadOnlyAndRedacted(t *testing.T) {
 	}
 	a.monitor.game.Store(nil)
 
-	// 4. Active cold wake progress stages (25% RAM cleanup -> 50% loading -> 75% verifying), redacting waiting count.
+	// 4. Active cold wake progress uses dynamic bands, redacting waiting count.
 	runDir := t.TempDir()
 	batch, first := a.wake.joinFrom("private-model-name", g)
 	if batch == nil || !first {
@@ -143,8 +143,8 @@ func TestWakeStatusReadOnlyAndRedacted(t *testing.T) {
 	fixtureFile(t, runDir, "cache-cleaning", "{}")
 
 	_, st, raw = getStatus("GET", "/v1/wake/status", "secret-gateway-bearer-key")
-	if st.State != "waking" || st.Stage != "清理系统 RAM" || st.Percent != 25 || st.Elapsed < 6 {
-		t.Fatalf("unexpected 25%% stage: %+v", st)
+	if st.State != "waking" || st.Stage != "清理系统 RAM" || st.Percent < 5 || st.Percent >= 15 || st.Elapsed < 6 {
+		t.Fatalf("unexpected cleanup stage: %+v", st)
 	}
 	if strings.Contains(raw, "waiting") || strings.Contains(raw, "private-model-name") || strings.Contains(raw, filepath.Base(runDir)) {
 		t.Fatalf("active waking leaked session/path info: %s", raw)
@@ -152,14 +152,14 @@ func TestWakeStatusReadOnlyAndRedacted(t *testing.T) {
 
 	fixtureFile(t, runDir, "config.json", "{}")
 	_, st, _ = getStatus("GET", "/v1/wake/status", "secret-gateway-bearer-key")
-	if st.State != "waking" || st.Stage != "加载模型" || st.Percent != 50 {
-		t.Fatalf("unexpected 50%% stage: %+v", st)
+	if st.State != "waking" || st.Stage != "加载模型" || st.Percent < 15 || st.Percent >= 90 {
+		t.Fatalf("unexpected loading stage: %+v", st)
 	}
 
 	fixtureFile(t, runDir, "ready.json", "{}")
 	_, st, _ = getStatus("GET", "/v1/wake/status", "secret-gateway-bearer-key")
-	if st.State != "waking" || st.Stage != "验证就绪" || st.Percent != 75 {
-		t.Fatalf("unexpected 75%% stage: %+v", st)
+	if st.State != "waking" || st.Stage != "验证就绪" || st.Percent < 90 || st.Percent >= 100 {
+		t.Fatalf("unexpected verification stage: %+v", st)
 	}
 
 	a.wake.finish(batch, "failed")
@@ -185,5 +185,16 @@ func TestWakeStatusReadOnlyAndRedacted(t *testing.T) {
 	_, st, raw = getStatus("GET", "/v1/wake/status", "secret-gateway-bearer-key")
 	if st.State != "ready" || st.Percent != 100 || strings.Contains(raw, id) {
 		t.Fatalf("expected clean ready 100%%, got st=%+v raw=%s", st, raw)
+	}
+	a.backend = b
+	op := a.beginModel(true)
+	defer op.cancel()
+	fixtureFile(t, filepath.Join(state, op.next), "config.json", "{}")
+	_, st, raw = getStatus("GET", "/v1/wake/status", "secret-gateway-bearer-key")
+	if st.State != "waking" || st.Percent < 15 || st.Percent >= 90 || strings.Contains(raw, op.next) {
+		t.Fatal(st)
+	}
+	if home := a.loading(time.Now()); home.stage != st.Stage || home.percent < st.Percent {
+		t.Fatal(home, st)
 	}
 }

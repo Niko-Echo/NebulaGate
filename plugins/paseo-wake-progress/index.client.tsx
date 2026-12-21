@@ -8,10 +8,12 @@ import {
   type PluginComposerPillItemProps,
   type PluginComposerPillPopoverProps,
   type PluginSurfaceProps,
+  type PluginTimelineItemProps,
   type PluginWorkspaceRowBadgeItemProps,
 } from "@getpaseo/plugin/client";
 import {
   ComposerPill,
+  Markdown,
   SettingsCard,
   SettingsSection,
   SettingsSelect,
@@ -19,10 +21,55 @@ import {
   WorkspaceRowBadge,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
+import { z } from "zod";
 import { formatCompactPillLabel, formatWakeBarSummary, isTerminalAlertPhase } from "./client/format.js";
 import { wakePluginSettings, watchWakeProgress, type WakeProgressEvent } from "./shared/contracts.js";
+
+// Shared across the footer bar and the assistant row so the animation starts from the
+// last displayed percentage and the row above the answer takes over without a gap.
+const lastWakingPercent = new Map<string, number>();
+const displayedWakePercent = new Map<string, number>();
+// Number of mounted wake surfaces that currently show a waking/ready bar per agent.
+const wakeBarHookCounts = new Map<string, number>();
+// Set once the assistant row above the answer has painted a wake bar. The footer keeps
+// its own copy until then, so there is no blank frame during the handoff.
+const assistantBarAgents = new Set<string>();
+const assistantBarListeners = new Set<() => void>();
+
+function subscribeAssistantBar(listener: () => void) {
+  assistantBarListeners.add(listener);
+  return () => {
+    assistantBarListeners.delete(listener);
+  };
+}
+
+function notifyAssistantBar() {
+  for (const listener of assistantBarListeners) listener();
+}
+
+function claimAssistantBar(agentId: string) {
+  if (assistantBarAgents.has(agentId)) return;
+  assistantBarAgents.add(agentId);
+  notifyAssistantBar();
+}
+
+function clearAssistantBar(agentId: string) {
+  if (!assistantBarAgents.delete(agentId)) return;
+  notifyAssistantBar();
+}
+
+function noteWakeEvent(ev: WakeProgressEvent) {
+  if (ev.phase === "waking") {
+    lastWakingPercent.set(ev.agentId, ev.percent);
+  }
+  if (ev.phase === "hidden") {
+    lastWakingPercent.delete(ev.agentId);
+    displayedWakePercent.delete(ev.agentId);
+    clearAssistantBar(ev.agentId);
+  }
+}
 
 function useLiveAgentWakeState(agentId: string): WakeProgressEvent | null {
   const agentStatus = useAgent(agentId, (a) => a.status);
@@ -39,35 +86,34 @@ function useLiveAgentWakeState(agentId: string): WakeProgressEvent | null {
     }
 
     if (latest.phase === "hidden") {
+      noteWakeEvent(latest);
       setVisibleEvent(null);
       return;
     }
 
+    noteWakeEvent(latest);
     setVisibleEvent(latest);
 
     if (latest.phase === "ready_flash") {
       hideTimerRef.current = setTimeout(() => {
         setVisibleEvent((cur) => (cur?.seq === latest.seq ? null : cur));
-      }, 2200);
+      }, 1450);
     } else if (isTerminalAlertPhase(latest.phase)) {
       hideTimerRef.current = setTimeout(() => {
         setVisibleEvent((cur) => (cur?.seq === latest.seq ? null : cur));
       }, 6500);
     }
-  }, []);
+  }, [agentId]);
 
   useSubscription(watchWakeProgress, subInput, handleEvent);
 
   useEffect(() => {
-    if (!isTurnLive) {
-      setVisibleEvent((cur) => {
-        if (!cur) return null;
-        if (cur.phase === "ready_flash" || isTerminalAlertPhase(cur.phase)) {
-          return cur;
-        }
-        return null;
-      });
-    }
+    if (isTurnLive) return;
+    // Allow one scheduled status poll to confirm a fast answer before hiding.
+    const timeout = setTimeout(() => {
+      setVisibleEvent(cur => cur?.phase === "waking" ? null : cur);
+    }, 9000);
+    return () => clearTimeout(timeout);
   }, [isTurnLive]);
 
   useEffect(() => {
@@ -78,56 +124,82 @@ function useLiveAgentWakeState(agentId: string): WakeProgressEvent | null {
     };
   }, []);
 
+  const barActive =
+    visibleEvent?.phase === "waking" || visibleEvent?.phase === "ready_flash";
+  useEffect(() => {
+    if (!barActive) return;
+    wakeBarHookCounts.set(agentId, (wakeBarHookCounts.get(agentId) ?? 0) + 1);
+    return () => {
+      const left = (wakeBarHookCounts.get(agentId) ?? 1) - 1;
+      if (left > 0) {
+        wakeBarHookCounts.set(agentId, left);
+      } else {
+        wakeBarHookCounts.delete(agentId);
+        lastWakingPercent.delete(agentId);
+        displayedWakePercent.delete(agentId);
+        clearAssistantBar(agentId);
+      }
+    };
+  }, [agentId, barActive]);
+
   return visibleEvent?.agentId === agentId ? visibleEvent : null;
 }
 
 // Full-width timeline footer independent of the horizontal composer rail.
-function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps) {
-  const ev = useLiveAgentWakeState(agentId);
-  const toast = useToast();
-  const lastAnnouncedKeyRef = useRef<string>("");
-  const announcedWakeStartRef = useRef<boolean>(false);
-
+function useAnimatedPercent(ev: WakeProgressEvent | null) {
+  const value = useRef(0);
+  const last = useRef<WakeProgressEvent | null>(null);
+  const [pct, setPct] = useState(0);
   useEffect(() => {
-    if (!ev || ev.phase === "hidden") {
-      lastAnnouncedKeyRef.current = "";
-      announcedWakeStartRef.current = false;
+    const prev = last.current;
+    last.current = ev;
+    if (!ev || (ev.phase !== "waking" && ev.phase !== "ready_flash")) {
+      if (ev) displayedWakePercent.delete(ev.agentId);
+      value.current = 0;
+      setPct(0);
       return;
     }
-    // Non-repeating milestone toast backup:
-    // 1. On compact mobile screens (iPhone), emits a single brief top-overlay notice when cold wake first begins
-    //    (covers the 1% edge case where the user manually scrolled far up into old chat history).
-    // 2. On terminal alert states (paused_manual, paused_game, cooling, failed, disconnected), emits a single alert.
-    // Never repeats on 1-2s elapsed-second ticks and never steals keyboard focus.
-    if (ev.phase === "waking" && layout.compact && !announcedWakeStartRef.current) {
-      announcedWakeStartRef.current = true;
-      const summary = formatWakeBarSummary(ev);
-      toast.show(`${summary.title}（${summary.badge}）`, {
-        variant: "info",
-        durationMs: 2800,
-      });
-      return;
+    const ready = ev.phase === "ready_flash";
+    const agentId = ev.agentId;
+    const reset = !prev || prev.agentId !== agentId || ev.seq <= prev.seq || prev.phase !== "waking";
+    const from = reset
+      ? Math.max(
+          0,
+          Math.min(
+            ready ? 100 : 99,
+            displayedWakePercent.get(agentId) ??
+              (ready ? lastWakingPercent.get(agentId) ?? 0 : 0),
+          ),
+        )
+      : value.current;
+    const target = ready ? 100 : Math.max(from, Math.min(99,ev.percent));
+    const start = Date.now();
+    function frame() {
+      const t = Math.min(1, Math.max(0, Date.now()-start)/(ready ? 350 : 1550));
+      value.current = from + (target-from)*(1-(1-t)**(ready ? 3 : 1.4));
+      displayedWakePercent.set(agentId, value.current);
+      setPct(value.current);
+      if (t === 1) clearInterval(timer);
     }
+    value.current = from;
+    setPct(from);
+    const timer = setInterval(frame, 25);
+    return () => clearInterval(timer);
+  }, [ev]);
+  return pct;
+}
 
-    const milestoneKey = `${ev.phase}:${ev.detail ?? ""}`;
-    if (milestoneKey === lastAnnouncedKeyRef.current) return;
-    lastAnnouncedKeyRef.current = milestoneKey;
-
-    if (isTerminalAlertPhase(ev.phase)) {
-      const summary = formatWakeBarSummary(ev);
-      toast.show(summary.title, {
-        variant: summary.tone === "danger" ? "error" : "warning",
-        durationMs: 3600,
-      });
-    }
-  }, [ev, layout.compact, toast]);
-
+function ColdWakeBar({
+  ev,
+  theme,
+  layout,
+}: {
+  ev: WakeProgressEvent;
+  theme: PluginChatFooterItemProps["theme"];
+  layout: PluginChatFooterItemProps["layout"];
+}) {
+  const animated = useAnimatedPercent(ev);
   const styles = useMemo(() => createBarStyles(theme, layout.compact), [theme, layout.compact]);
-
-  if (!ev || ev.phase === "hidden") {
-    return null;
-  }
-
   const summary = formatWakeBarSummary(ev);
   const fillColor =
     summary.tone === "success"
@@ -138,7 +210,7 @@ function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps
           ? theme.colors.statusDanger
           : theme.colors.accent;
 
-  const clampedPct = Math.max(0, Math.min(100, ev.percent));
+  const clampedPct = Math.min(ev.phase === "ready_flash" ? 100 : 99, animated);
 
   return (
     <View
@@ -150,10 +222,10 @@ function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps
       <View style={styles.headerRow}>
         <View style={[styles.dot, { backgroundColor: fillColor }]} />
         <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">
-          {summary.title}
+          {layout.compact && ev.phase === "waking" ? ev.stage : summary.title}
         </Text>
         <Text style={[styles.badge, { color: fillColor }]} numberOfLines={1}>
-          {summary.badge}
+          {summary.showTrack ? `${Math.floor(clampedPct)}% · ${ev.elapsedSec}s` : summary.badge}
         </Text>
       </View>
       {summary.showTrack ? (
@@ -161,6 +233,71 @@ function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps
           <View style={[styles.fill, { width: `${clampedPct}%`, backgroundColor: fillColor }]} />
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps) {
+  const ev = useLiveAgentWakeState(agentId);
+  const assistantClaimed = useSyncExternalStore(
+    subscribeAssistantBar,
+    () => assistantBarAgents.has(agentId),
+    () => false,
+  );
+  const toast = useToast();
+  const lastAnnouncedKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!ev || ev.phase === "hidden") {
+      lastAnnouncedKeyRef.current = "";
+      return;
+    }
+    const milestoneKey = `${ev.phase}:${ev.detail ?? ""}`;
+    if (milestoneKey === lastAnnouncedKeyRef.current) return;
+    lastAnnouncedKeyRef.current = milestoneKey;
+
+    if (isTerminalAlertPhase(ev.phase)) {
+      const summary = formatWakeBarSummary(ev);
+      toast.show(summary.title, {
+        variant: summary.tone === "danger" ? "error" : "warning",
+        durationMs: 3600,
+      });
+    }
+  }, [ev, toast]);
+
+  if (!ev || ev.phase === "hidden") {
+    return null;
+  }
+  if (assistantClaimed) {
+    return null;
+  }
+
+  return <ColdWakeBar ev={ev} theme={theme} layout={layout} />;
+}
+
+const wakeAssistantSchema = z.object({ text: z.string() });
+type WakeAssistantData = z.infer<typeof wakeAssistantSchema>;
+
+/**
+ * As soon as the answer text streams, the assistant row temporarily renders the progress
+ * card above the answer text, so the text growth pushes the card upward instead of it
+ * appearing above the card in the chat footer.
+ */
+function ColdWakeAssistant({
+  agentId,
+  item,
+  theme,
+  layout,
+}: PluginTimelineItemProps<WakeAssistantData>) {
+  const ev = useLiveAgentWakeState(agentId);
+  const showBar = ev !== null;
+  useEffect(() => {
+    if (showBar) claimAssistantBar(agentId);
+  }, [agentId, showBar]);
+  return (
+    <View style={{ width: "100%" }}>
+      {showBar && ev ? <ColdWakeBar ev={ev} theme={theme} layout={layout} /> : null}
+      <Markdown>{item.data.text}</Markdown>
     </View>
   );
 }
@@ -329,6 +466,35 @@ export default function contribute(client: PluginClientContext) {
       title: "NebulaGate 加载进度",
       icon: "Cpu",
       Component: WakeSettingsScreen,
+    }),
+  );
+
+  cleanups.push(
+    client.addTimelineTransformer({
+      id: "cold-wake-assistant",
+      query: { itemType: "assistant_message" },
+      transform({ item, phase }) {
+        if (phase !== "streaming" || wakeBarHookCounts.size === 0) {
+          return undefined;
+        }
+        return {
+          items: [
+            {
+              type: "plugin",
+              id: "cold-wake-assistant",
+              kind: "nebulagate-wake-assistant",
+              version: 1,
+              data: { text: item.text },
+            },
+          ],
+        };
+      },
+    }),
+    client.addTimelineRenderer({
+      kind: "nebulagate-wake-assistant",
+      version: 1,
+      schema: wakeAssistantSchema,
+      Component: ColdWakeAssistant,
     }),
   );
 

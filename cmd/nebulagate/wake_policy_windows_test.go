@@ -102,14 +102,14 @@ func TestWakeCustomGameAndProgress(t *testing.T) {
 	b.since = time.Now().Add(-5 * time.Second)
 	a.modelOp = &modelOperation{next: newRunID(), since: b.since}
 	for _, row := range []struct {
-		file    string
-		percent int
-	}{{"cache-cleaning", 25}, {"config.json", 50}, {"ready.json", 75}} {
+		file      string
+		low, high int
+	}{{"cache-cleaning", 5, 14}, {"config.json", 15, 89}, {"ready.json", 90, 99}} {
 		fixtureFile(t, dir, row.file, "{}")
 		s = remote.State{}
 		a.controlWake(&s)
 		data, _ := json.Marshal(s)
-		if s.WakeElapsed < 5 || s.WakeWaiting != 1 || s.WakePercent != row.percent || strings.Contains(string(data), b.name) {
+		if s.WakeElapsed < 5 || s.WakeWaiting != 1 || s.WakePercent < row.low || s.WakePercent > row.high || strings.Contains(string(data), b.name) {
 			t.Fatal(s)
 		}
 	}

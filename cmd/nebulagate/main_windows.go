@@ -30,6 +30,7 @@ const (
 	timerStatus
 	timerObservation
 	timerCaptionDrag
+	timerLoadFrame
 	wmEnterSizeMove = 0x0231
 	wmExitSizeMove  = 0x0232
 )
@@ -175,6 +176,10 @@ type application struct {
 	idleRun                       string
 	nextIdleCheck                 time.Time
 	loadView                      loadIndicator
+	motion                        loadMotion
+	loadTicking                   bool
+	manualCurve                   loadCurve
+	readyRun                      string
 	loadRun                       string
 	loadSince, readyUntil         time.Time
 	readyElapsed                  int
@@ -642,16 +647,39 @@ func (a *application) work(label string, action func() (string, error)) {
 		a.queue(func() {
 			a.busy, a.cancel = false, nil
 			doneTask()
+			accepted := err == nil && !a.closing && !a.forcing && op != nil && op.next != "" && !op.canceled.Load() && a.model.Run == op.next && a.model.Phase == "ready"
 			if wake != nil {
 				a.wakeOp = nil
 				reason := ""
 				if err != nil || a.closing || a.forcing || op == nil || op.canceled.Load() || !a.wake.mode().allowed() || a.wake.listener.Load() == nil || a.wakeGameBlock() != "" {
 					reason = "Model load failed or interrupted."
 				}
+				a.wake.mu.Lock()
+				accepted = accepted && reason == "" && a.wake.active == wake && wake.waiting > 0 && time.Since(wake.since) < wake.limit()
+				a.wake.mu.Unlock()
 				a.wake.finish(wake, reason)
+			}
+			if op != nil && op.next != "" {
+				since := op.since
+				if wake != nil {
+					since = wake.since
+				}
+				if accepted {
+					a.readyRun = op.next
+					a.readyElapsed = max(0, int(time.Since(since).Seconds()))
+					a.readyUntil = time.Now().Add(4 * time.Second)
+					go op.learn(filepath.Join(a.backend.stateDir(), op.next), since, accepted)
+				} else {
+					// A failed replacement can leave the old engine ready.
+					// It is not a successful finish for this animation.
+					a.motion = loadMotion{}
+					a.loadTimer(false)
+				}
+				a.loadRun, a.loadSince = "", time.Time{}
 			}
 			a.modelOp = nil
 			if op != nil {
+				a.wake.manual.CompareAndSwap(op, nil)
 				op.cancel()
 				a.modelGeneration++
 			}
@@ -931,7 +959,16 @@ func modelLive(phase string) bool {
 }
 
 func (a *application) renderTextStatus() {
-	a.loadView = a.loading(time.Now())
+	now := time.Now()
+	v := a.loading(now)
+	ready := a.model.Phase == "ready" && !a.forcing && !a.closing && a.modelOp == nil
+	a.motion.observe(now, a.loadSince, v, ready)
+	a.loadView = a.motion.frame(now)
+	a.loadTimer(a.loadView.percent > 0 && a.page == homePage && !a.inSizeMove && a.panelShown())
+	a.paintTextStatus()
+}
+
+func (a *application) paintTextStatus() {
 	status := "●  " + phaseLabel(a.model.Phase)
 	if modelLive(a.model.Phase) && a.model.Model != "" {
 		status += " · " + a.model.Model
@@ -1572,7 +1609,7 @@ func (a *application) paintItem(info *drawItem) {
 			bar.Top = bar.Bottom - int32(a.px(4))
 			area.Bottom = bar.Top
 			fillColor(info.dc, bar, rgb(42, 50, 68))
-			bar.Right = bar.Left + (bar.Right-bar.Left)*int32(a.loadView.percent)/100
+			bar.Right = bar.Left + int32(float64(bar.Right-bar.Left)*a.motion.value/100)
 			color := rgb(59, 130, 246)
 			if a.loadView.percent == 100 {
 				color = greenColor
@@ -1729,6 +1766,7 @@ func (a *application) startUITimers() {
 }
 
 func (a *application) stopUITimers() {
+	a.loadTimer(false)
 	for _, timer := range launcherTimers {
 		killWindowTimer.Call(a.hwnd, timer.id)
 	}
@@ -1854,6 +1892,10 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 		a.command(int(wp&0xffff), int((wp>>16)&0xffff))
 		return 0
 	case 0x0113: // WM_TIMER
+		if wp == timerLoadFrame {
+			a.animateLoad(time.Now())
+			return 0
+		}
 		if wp == timerCaptionDrag {
 			if a.captionDrag.timer {
 				a.updateCaptionDrag(false)

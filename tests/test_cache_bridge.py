@@ -117,6 +117,7 @@ class PreviewCacheTests(unittest.TestCase):
             launcher.automatic_cache_cleanup(self.run, restoring=False)
             cleanup.assert_called_once_with()
         self.assertFalse(marker.exists())
+        self.assertTrue((self.run / "load-clean-start").exists())
         last = launcher.read_json(self.state / "cache-last.json")
         self.assertEqual(last["observed_delta_bytes"], -3)
         self.assertNotIn("reason", last)

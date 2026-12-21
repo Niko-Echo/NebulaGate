@@ -71,6 +71,7 @@ func (b *wakeBatch) stage() int {
 }
 
 type wakeBatch struct {
+	curve   loadCurve
 	timeout time.Duration
 	run     atomic.Pointer[string]
 	name    string
@@ -80,6 +81,7 @@ type wakeBatch struct {
 	waiting int
 }
 type chatWake struct {
+	manual   atomic.Pointer[modelOperation]
 	settings atomic.Pointer[wakePolicy]
 	last     atomic.Pointer[wakeResult]
 	state    atomic.Uint32
@@ -137,24 +139,15 @@ func (r *wakeResult) label() string {
 	}
 	return fmt.Sprintf("%s %s%s %.1fs", r.at.Format("15:04:05"), mode, wakeReasons[r.reason], r.elapsed.Seconds())
 }
-func (b *wakeBatch) step() (string, int) {
-	stage := b.stage()
-	label := map[int]string{0: "排队", 25: "启动准备", 50: "加载模型", 75: "验证就绪"}[stage]
-	if stage == 25 {
-		if d := b.run.Load(); d != nil {
-			switch {
-			case regular(filepath.Join(*d, "cache-cleanup.json")):
-				label = "清理已回报"
-			case regular(filepath.Join(*d, "cache-cleaning")):
-				label = "清理系统 RAM"
-			}
-		}
+func (b *wakeBatch) indicator(now time.Time, waiting int) loadIndicator {
+	dir := ""
+	if d := b.run.Load(); d != nil {
+		dir = *d
 	}
-	return label, max(10, stage)
+	return b.curve.view(dir, b.since, now, waiting)
 }
 func (b *wakeBatch) progress() string {
-	label, stage := b.step()
-	return fmt.Sprintf("%s %d%% · %d 秒 · %d 个等待", label, stage, int(time.Since(b.since).Seconds()), b.waiting)
+	return b.indicator(time.Now(), b.waiting).caption()
 }
 
 func (w *chatWake) mode() wakeMode { return wakeMode(w.state.Load()) }
