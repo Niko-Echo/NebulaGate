@@ -9,143 +9,21 @@ $ErrorActionPreference = 'Stop'
 $go = Join-Path (Split-Path $PSScriptRoot) 'toolchain\go\bin\go.exe'
 if (!(Test-Path -LiteralPath $go)) { $go = (Get-Command go.exe -ErrorAction Stop).Source }
 $original = Join-Path $PSScriptRoot 'runtime-src'
-if (!(Test-Path -LiteralPath (Join-Path $original 'launcher.py'))) { $original = Join-Path (Split-Path $PSScriptRoot) 'launcher' }
 $assets = Join-Path $PSScriptRoot 'cmd\nebulagate\bridge'
 $out = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force $assets,$out | Out-Null
-foreach ($name in @('launcher.py','game_watch.py','winjob.py','winprocess.py','winresources.py')) {
-    Copy-Item -LiteralPath (Join-Path $original $name) -Destination (Join-Path $assets $name)
-}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$launcher = Join-Path $assets 'launcher.py'
-$text = [IO.File]::ReadAllText($launcher)
-$text = $text.Replace('from game_watch import GameWatch, exe_path', "sys.path.insert(0, str(Path(__file__).resolve().parent))`nfrom game_watch import GameWatch, exe_path")
-$line = '    command = [exe, "serve", "--config", str(run / "config.json")]'
-if (!$text.Contains($line)) { throw 'Basalt launcher bridge patch anchor moved.' }
-$text = $text.Replace($line, $line + "`n" + @'
-    preview_python = os.getenv("NATIVE_PREVIEW_BASALT_PYTHON")
-    if preview_python:
-        command += ["--python", preview_python]
-'@)
-$line = 'AUTO_CACHE_PROMPTS = True'
-if (!$text.Contains($line)) { throw 'Automatic cache cleanup bridge patch anchor moved.' }
-$text = $text.Replace($line, 'AUTO_CACHE_PROMPTS = False')
-foreach ($call in @(
-    'cleanup(STATE, allow_elevation=True)',
-    'cleanup(STATE, allow_elevation=not restoring and (AUTO_CACHE_PROMPTS or cache_consent))'
-)) {
-    if (!$text.Contains($call)) { throw 'Cache cleanup bridge patch anchor moved.' }
-    $text = $text.Replace($call, 'cleanup()')
+$sources = @('launcher.py','game_watch.py','winjob.py','winprocess.py','winresources.py',
+             'preview_cache.py','preview_bridge.py','vision_assets.py','wd_worker.py')
+foreach ($name in $sources) {
+    $dest = if ($name -eq 'preview_cache.py') { 'wincache.py' } else { $name }
+    $text = [IO.File]::ReadAllText((Join-Path $original $name)).Replace("`r`n","`n")
+    [IO.File]::WriteAllText((Join-Path $assets $dest), $text, $utf8)
 }
-$guardPattern = '(?ms)^@contextmanager\r?\ndef model_cache_guard\(\):\r?\n.*?(?=^def model_list\()'
-if ([regex]::Matches($text, $guardPattern).Count -ne 1) { throw 'Model cache guard bridge patch anchor moved.' }
-$text = [regex]::Replace($text, $guardPattern, @'
-@contextmanager
-def model_cache_guard():
-    from wincache import model_guard
-
-    with model_guard() as locked:
-        if not locked:
-            raise LauncherError("Windows memory cleanup or another model is active; retry start.")
-        yield
-
-
-'@ + "`n")
-$line = '                            record(run, "ready", port=port, **details)'
-if (!$text.Contains($line)) { throw 'Ready snapshot bridge patch anchor moved.' }
-$text = $text.Replace($line, @'
-                            if worker.poll() is not None:
-                                raise LauncherError("HTTP server exited during readiness checks.")
-                            native = preset.get("_native_launch")
-                            if native is not None:
-                                from preview_bridge import remember_ready
-                                remember_ready(run, native, config)
-                            record(run, "ready", port=port, **details)
-'@)
-$line = '        config = restored_config if restored_config is not None else basalt_config(Path(preset["source"]))'
-if (!$text.Contains($line)) { throw 'Basalt snapshot bridge patch anchor moved.' }
-$text = $text.Replace($line, @'
-        config = restored_config
-        if config is None:
-            config = preset.get("_native_basalt_config")
-        if config is None:
-            config = basalt_config(Path(preset["source"]))
-'@)
-$line = '        config = preset'
-if (!$text.Contains($line + "`r`n") -and !$text.Contains($line + "`n")) { throw 'Strata snapshot bridge patch anchor moved.' }
-$text = [regex]::Replace($text, '(?m)^        config = preset(?=\r?$)', '        config = {key: value for key, value in preset.items() if key != "_native_launch"}')
-$text = $text.Replace('        done = read_json(STATE / "cache-after-done.json")', @'
-        receipt = STATE / "cache-after-done.json"
-        done = read_json(receipt)
-        age = time.time() - receipt.stat().st_mtime
-        receipt.unlink()
-'@).Replace('and done.get("outcome") in ("completed", "partial")','and 0 <= age < 90 and done.get("outcome") == "completed"')
-$line = '            automatic_cache_cleanup(run, restoring=restoring, cache_consent=cache_consent)'
-if (!$text.Contains($line)) { throw 'Vision cleanup anchor moved.' }
-$text = $text.Replace($line, @'
-            if (run / "stop").exists():
-                record(run, "stopped", forced=False)
-                return 0
-            if config.get("vision"):
-                from preview_bridge import vision_cleanup
-                vision_cleanup(run, config)
-            else:
-                automatic_cache_cleanup(run, restoring=restoring, cache_consent=cache_consent)
-'@)
-$line = '                check_models(bound_port, config["model_name"], key)'
-if (!$text.Contains($line)) { throw 'Vision readiness anchor moved.' }
-$text = $text.Replace($line, $line + "`n" + @'
-                if config.get("vision"):
-                    from preview_bridge import verify_vision
-                    verify_vision(model_list(bound_port, key), config["model_name"])
-'@)
-$text = $text.Replace('details = {"model": config["model_name"]}', 'details = {"model": config["model_name"], "vision": bool(config.get("vision"))}')
-$line = '        from serve import server'
-if (!$text.Contains($line)) { throw 'Control metrics bridge patch anchor moved.' }
-$text = $text.Replace($line, $line + "`n" + @'
-        from preview_bridge import install_effective_metrics
-        install_effective_metrics(server)
-'@)
-$text = $text.Replace('SCRIPT = Path(__file__).resolve()', "sys.modules.setdefault('launcher', sys.modules[__name__])`nSCRIPT = Path(__file__).resolve()")
-$hooks = @{
-    '                assigned = True' = @'
-                assigned = True
-                if (run / "stop").exists():
-                    return False
-'@
-    '    run = STATE / secrets.token_hex(16)' = @'
-    from preview_bridge import allocate_run
-    run = allocate_run(preset)
-'@
-    '                record(run, "starting")' = @'
-                from preview_bridge import claim_run
-                claim_run(run)
-                record(run, "starting")
-'@
-    '        with Job() as job:' = @'
-        from preview_bridge import emergency_watch
-        with Job() as job, emergency_watch(run, job):
-'@
-    '                forced = run_server(run, server_root, config, key, timeout, backend, restored_config)' = @'
-                try:
-                    forced = run_server(run, server_root, config, key, timeout, backend, restored_config)
-                except (LauncherError, OSError):
-                    if not (run / "force-accepted").exists():
-                        raise
-                    forced = True
-'@
-}
-foreach ($line in $hooks.Keys) {
-    if ([regex]::Matches($text, [regex]::Escape($line)).Count -ne 1) { throw "Model ownership anchor moved: $line" }
-    $text = $text.Replace($line, $hooks[$line])
-}
-[IO.File]::WriteAllText($launcher, $text, $utf8)
-
-$runtimeSrc = Join-Path $PSScriptRoot 'runtime-src'
-Copy-Item -LiteralPath (Join-Path $runtimeSrc 'preview_cache.py') -Destination (Join-Path $assets 'wincache.py')
-Copy-Item -LiteralPath (Join-Path $runtimeSrc 'preview_bridge.py') -Destination $assets
-foreach ($name in @('vision_assets.py','wd_worker.py')) {
-    Copy-Item -LiteralPath (Join-Path $runtimeSrc $name) -Destination $assets
+foreach ($file in Get-ChildItem -Force -LiteralPath $assets -Filter '*.py') {
+    if ($file.Name -notin ($sources -replace '^preview_cache\.py$', 'wincache.py')) {
+        throw "Unexpected embedded bridge file: $($file.Name)"
+    }
 }
 if ($BridgeOnly) { return }
 
