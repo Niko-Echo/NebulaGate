@@ -19,6 +19,7 @@ const imageFunction = "generate_image"
 const imageToolTimeout = 660 * time.Second
 const imageDescription = `Generate only when explicitly requested. Copy the original visual request verbatim (including Chinese and exclusions) into requirements. Use short comma-separated English/Danbooru tags, essentials first. Put explicit edits in prompt; optionally split remaining tags among subject, outfit, style_tags and composition without repeating. Bind colors and motifs to parts (gold trim on cuffs); separate iris from glow, base from highlights. Keep each subject's tags together. Only unwanted features in negative, never NOT X in prompt. Transfer only requested reference aspects, edits override guesses. Never invent unseen details.
 Default to a single illustration. For scenes put the main place or action FIRST in prompt, then the framing and big shapes. Use scene for near/middle/far relationships and lighting. Use props for minor details last, specifying size, count, color and placement in one phrase. When a single illustration has 2+ distinct characters, explicit spatial placement (left/center/right, foreground/background, corners), or contrasting subject/object colors that could bleed, proactively pass regions (1–3 distinct areas): put ONLY shared setting, lighting, camera, total count (e.g. 2girls) and global style in prompt/scene/style_tags, and isolate each region's own character/object, colors, outfit and local action in regions[].tags. For a distant setting show an open sightline, e.g. wide establishing shot, outdoors, horizon. Keep tags short. Never lead with style boilerplate. Use no humans for an empty scene. Do not use style:soft_muted merely because the user provided a style reference; use it only for an explicit muted palette. Translate the request into compact scene-specific tags: subject and action, spatial relationships, setting, light, medium, camera. For scenery or objects do not invent people, outfits or white backgrounds. Use 1216x832 for a requested landscape, 832x1216 for portrait, 1024x1024 for square unless the user specifies otherwise. To borrow traits from an attached image use mode:"single", reference_id from this chat, reference_scope:"style" for rendering only, "subject" for appearance only, "both" for both; set reference_guidance:true ONLY when the user explicitly wants stronger visual fidelity from that attached reference via locally authorized IP-Adapter Plus SDXL (explicit prompt edits always take priority; omit or false for text-only trait extraction). Do not invent IDs, never pass paths or URLs.
+Only when explicitly asked to follow an attachment's outlines or layout, use mode:"single", reference_id and controlnet:"canny" (contours only; omit reference_scope unless also borrowing traits). Never combine with IP-Adapter, repaint or three views. Report actual guidance or fallback.
 For 三视图 / 正侧背 / front-side-back turnaround call once with mode:"three_view", shared tags, and any explicit pose in composition. Default upright, eye level. Automatic local side/back guidance from this call's front only. One ordered full-length white-background PNG. Omit review unless explicitly requested; report actual guidance, review and uncertainties from the result. Never claim verified consistency. For scenes preserve actions, spatial relations, camera and lighting.
 Keep explicit counts attached to their objects; never invent an exact count. Preserve distant features as separate tags. Omit dimensions for launcher defaults (normally 832x1216); at most 1048576 pixels. Set review:true for requested review; compares candidate to text, not reference pixels. At most one targeted redraw. Stop on failure or unavailable review; don't call again automatically.`
 
@@ -40,7 +41,10 @@ var imageSchema = json.RawMessage(`{
  "denoise":{"type":"number","minimum":0.25,"maximum":0.7,"description":"Local repaint only, default 0.45."},
  "requirements":{"type":"string","minLength":1,"maxLength":4000,"description":"Verbatim user visual requirements including exclusions. Explicit three-view requests select three_view when mode omitted."},
  "mode":{"type":"string","enum":["single","three_view"],"description":"Use three_view for 三视图. Width/height are per portrait. single forces one ordinary render."},
- "reference_scope":{"type":"string","enum":["style","subject","both"],"description":"Required with an attached image in single mode. Only approved attributes can supplement the text; also selects style/subject/both conditioning profile when reference_guidance is true."},
+ "controlnet":{"type":"string","enum":["canny"],"description":"Explicit opt-in only. Single WAI SDXL contour guidance from a current attached reference_id. Omit for off. No IP-Adapter, repaint or three views. Uses native Union Canny, reports fallback."},
+ "controlnet_strength":{"type":"number","minimum":0.1,"maximum":1,"description":"Canny only, default 0.65."},
+ "controlnet_end":{"type":"number","minimum":0.4,"maximum":0.95,"description":"Canny only, end of conditioning as a fraction of sampling, default 0.8."},
+ "reference_scope":{"type":"string","enum":["style","subject","both"],"description":"Required with an attached image in single mode except contour-only Canny. Selects traits to borrow and the optional IP-Adapter profile."},
  "reference_id":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"For single (with reference_scope) or three_view, attached in-memory ID from this chat (5 minutes; never a path or URL) authorizes idle local vision to fill missing tags, and when reference_guidance:true in single mode authorizes sanitized temporary IP-Adapter Plus SDXL conditioning. PNG job IDs retain probe only."},
  "reference_guidance":{"type":"boolean","description":"Explicit opt-in for single mode only (requires reference_id and reference_scope). Conditions on the sanitized in-memory attached reference via locally authorized IP-Adapter Plus SDXL (style/subject/both) while prioritizing explicit user edits, with automatic text fallback. Omit or false for text-only trait extraction."},
  "front_guidance":{"type":"boolean","description":"Automatic for three_view; false disables. Uses this call's generated front via locally authorized IP-Adapter Plus SDXL, text fallback."},
@@ -94,6 +98,7 @@ func uniqueJSON(raw []byte) bool {
 }
 
 type imageReviewOptions struct {
+	control                                         *cannyControl
 	retrySpent                                      bool
 	invalid                                         string
 	frontGuidance, referenceGuidance, correctedSize bool
@@ -116,15 +121,15 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		"front_profile": &req.guidance.profile, "front_side_weight": &req.guidance.side, "front_back_weight": &req.guidance.back, "front_start": &req.guidance.start, "front_end": &req.guidance.end,
 		"mode": &review.mode, "front_guidance": &review.frontGuidance, "reference_guidance": &review.referenceGuidance, "reference_id": &review.reference, "reference_scope": &review.scope, "review": &review.enabled, "requirements": &review.requirements, "style": &req.waiStyle}
 	edit := &localEdit{strength: 0.45}
+	cn := &cannyControl{strength: .65, end: .8}
+	var control string
+	allowed["controlnet"], allowed["controlnet_strength"], allowed["controlnet_end"] = &control, &cn.strength, &cn.end
 	allowed["edit_id"], allowed["inpaint_region"], allowed["denoise"] = &edit.id, &edit.area, &edit.strength
 	bad := func(field string) (imageRequest, imageReviewOptions, bool) {
 		review.invalid = field
 		return req, review, false
 	}
 	for name, v := range fields {
-		if name == "controlnet" || name == "controlnet_id" {
-			return bad("ControlNet unavailable: no authorized SDXL weights")
-		}
 		if allowed[name] == nil {
 			return bad("unknown field")
 		}
@@ -139,6 +144,12 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		review.mode = "single"
 	}
 	three := review.mode == "three_view"
+	if fields["controlnet"] != nil || fields["controlnet_strength"] != nil || fields["controlnet_end"] != nil {
+		if control != "canny" || !cn.valid() || review.mode != "single" || !imageJobID.MatchString(review.reference) || review.referenceGuidance || review.frontGuidance || fields["edit_id"] != nil {
+			return bad("controlnet:canny requires single, current reference_id, strength 0.1..1 and end 0.4..0.95; no IP-Adapter or repaint")
+		}
+		review.control = cn
+	}
 	if fields["edit_id"] != nil || fields["inpaint_region"] != nil || fields["denoise"] != nil {
 		if review.mode != "single" || !imageJobID.MatchString(edit.id) || !validRegionArea(edit.area) || edit.area == "foreground" || edit.area == "background" || edit.strength < 0.25 || edit.strength > 0.7 || fields["reference_id"] != nil || fields["reference_guidance"] != nil || req.Width != 0 || req.Height != 0 {
 			return bad("local repaint requires single, edit_id and inpaint_region, without resizing or reference options")
@@ -164,7 +175,7 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		return bad("mode")
 	case fields["reference_scope"] != nil && (review.mode != "single" || review.reference == "" || (review.scope != "style" && review.scope != "subject" && review.scope != "both")):
 		return bad("reference_scope")
-	case fields["reference_id"] != nil && ((!three && review.scope == "") || !imageJobID.MatchString(review.reference)):
+	case fields["reference_id"] != nil && ((!three && review.scope == "" && review.control == nil) || !imageJobID.MatchString(review.reference)):
 		return bad("reference_id")
 	case review.referenceGuidance && (three || review.reference == "" || (review.scope != "style" && review.scope != "subject" && review.scope != "both")):
 		if three {
@@ -307,7 +318,17 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 				req.refInput = &referenceInput{png: cleanPixels, tuning: tuning, note: tuneNote}
 			}
 		}
-		refNote = g.scopedTraits(ctx, pixels, &req, review.requirements, review.scope)
+		if review.control != nil {
+			clean, why := sanitizeCannyPNG(pixels)
+			if why != "" {
+				guidePreNote = "ControlNet Canny · " + why
+			} else {
+				req.refInput = &referenceInput{png: clean, control: review.control}
+			}
+		}
+		if review.scope != "" {
+			refNote = g.scopedTraits(ctx, pixels, &req, review.requirements, review.scope)
+		}
 	}
 	if ctx.Err() != nil {
 		return generatedImage{problem: "Image request canceled."}
@@ -353,7 +374,7 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 			guideStatus = record.GuidanceStatus
 		}
 	}
-	if strings.HasPrefix(guideStatus, referenceApplied) && strings.HasSuffix(refNote, "，未直接使用参考图像素生成。") {
+	if (strings.HasPrefix(guideStatus, referenceApplied) || strings.HasPrefix(guideStatus, cannyApplied)) && strings.HasSuffix(refNote, "，未直接使用参考图像素生成。") {
 		refNote = strings.TrimSuffix(refNote, "，未直接使用参考图像素生成。") + "。"
 	}
 	if guideStatus != "" {

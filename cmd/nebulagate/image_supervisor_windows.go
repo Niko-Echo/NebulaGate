@@ -307,7 +307,8 @@ func (s *imageSupervisor) runComfySlot(cfg imageConfig, comp *comfyClient, graph
 		recordEvidence(s.stateDir(), "comfy", "", started, map[string]fieldObservation{"comfy": f})
 	}
 	_, hasFront := frontInputs.Load(job.ID)
-	_, hasRef := referenceInputs.Load(job.ID)
+	rawRef, hasRef := referenceInputs.Load(job.ID)
+	ref, _ := rawRef.(referenceInput)
 	if job.LocalEdit {
 		if _, ok := editInputs.Load(job.ID); !ok || hasFront || hasRef || !cfg.portable || job.Workflow != waiID || cfg.checkpoint != "" {
 			return errLocalEdit
@@ -322,7 +323,25 @@ func (s *imageSupervisor) runComfySlot(cfg imageConfig, comp *comfyClient, graph
 		cfg.editBase = dir
 		defer os.RemoveAll(dir)
 	}
-	if hasFront || hasRef {
+	if ref.control != nil {
+		job.GuidanceStatus = cannyFallback + "仅支持独占的原生 WAI 工作流"
+		if !hasFront && cfg.portable && job.Workflow == waiID && cfg.checkpoint == "" && editEnvironment(cfg) && ref.control.valid() {
+			root := filepath.Dir(cfg.Output)
+			job.GuidanceStatus = cannyFallback + "权重缺失或校验失败"
+			if pinned := openUnion(root); pinned != nil {
+				defer pinned.Close()
+				job.GuidanceStatus = cannyFallback + "无法隔离输入"
+				if dir, e := os.MkdirTemp(root, "ng-canny-"); e == nil {
+					cfg.editBase = dir
+					defer func() {
+						if os.RemoveAll(dir) != nil {
+							job.GuidanceStatus += "；临时目录清理失败"
+						}
+					}()
+				}
+			}
+		}
+	} else if hasFront || hasRef {
 		job.GuidanceStatus = "降级为文本：需要受管 WAI"
 		if cfg.portable && job.Workflow == waiID && cfg.checkpoint == "" {
 			cfg.ipBase, job.GuidanceStatus = stageAdapter(cfg)
@@ -429,6 +448,18 @@ func (s *imageSupervisor) runPrompt(parent context.Context, cfg imageConfig, com
 	defer cancel()
 	if job.ProbeGuidance {
 		job.GuidanceStatus = probeGuidance(ctx, comp)
+	}
+	if cfg.editBase != "" && !job.LocalEdit {
+		job.GuidanceStatus = cannyFallback + "受管进程、输入或可用显存不足"
+		if value, ok := referenceInputs.Load(job.ID); ok && s.ownedPID != 0 && cfg.ipBase == "" && s.free() >= 10240 {
+			job.GuidanceStatus = applyCanny(ctx, comp, cfg.editBase, value.(referenceInput), graph, job)
+		}
+		if ctx.Err() != nil || canceled() {
+			return errImageComfyCanceled
+		}
+		if s.gameBusy() || slots.waiting.Load() != 0 {
+			return errYieldSlot
+		}
 	}
 	if cfg.ipBase != "" {
 		job.GuidanceStatus = "降级为文本：引导输入或显存不足"

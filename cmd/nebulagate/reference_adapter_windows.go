@@ -27,9 +27,10 @@ const (
 )
 
 type referenceInput struct {
-	png    []byte
-	tuning referenceTuning
-	note   string
+	control *cannyControl
+	png     []byte
+	tuning  referenceTuning
+	note    string
 }
 
 type referenceTuning struct {
@@ -201,6 +202,14 @@ func selectReferenceTuning(req imageRequest, scope, requirements string) (refere
 // full subject and framing intact. Unsupported formats (such as WebP without an
 // external decoder) return an explicit fallback reason instead of failing the job.
 func sanitizeReferencePNG(data []byte) ([]byte, string) {
+	return sanitizeAttachment(data, true)
+}
+
+func sanitizeCannyPNG(data []byte) ([]byte, string) {
+	return sanitizeAttachment(data, false)
+}
+
+func sanitizeAttachment(data []byte, square bool) ([]byte, string) {
 	if len(data) == 0 || len(data) > 8<<20 {
 		return nil, "降级为文本：参考图大小无效"
 	}
@@ -229,10 +238,14 @@ func sanitizeReferencePNG(data []byte) ([]byte, string) {
 		dw = max(1, (sw*targetSide+side/2)/side)
 		dh = max(1, (sh*targetSide+side/2)/side)
 	}
-	canvas := image.NewRGBA(image.Rect(0, 0, targetSide, targetSide))
+	w, h := targetSide, targetSide
+	if !square {
+		w, h = dw, dh
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, draw.Src)
-	ox := (targetSide - dw) / 2
-	oy := (targetSide - dh) / 2
+	ox := (w - dw) / 2
+	oy := (h - dh) / 2
 	if dw == sw && dh == sh {
 		draw.Draw(canvas, image.Rect(ox, oy, ox+dw, oy+dh), src, b.Min, draw.Over)
 	} else {
