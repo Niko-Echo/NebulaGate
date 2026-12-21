@@ -14,10 +14,6 @@
 
 <sub>Windows 10 / 11 x64 · Go + Win32 原生界面 · 无 Electron · 关窗后常驻托盘</sub>
 
-<br>
-
-<img src="./docs/screenshots/home.png" width="680" alt="NebulaGate 主界面">
-
 </div>
 
 <br>
@@ -71,40 +67,72 @@
 
 <br>
 
-## ✦ 离开电脑时
+## ✦ 离开电脑时（实机演示）
 
-在手机或 Mac 上直接提问，Windows 主机自动唤醒模型，进度实时可见；模型已就绪时则完全静默。
+模型卸载待机时，在 Mac 或 iPhone 发出第一条真实提问即可自动唤醒 Windows 主机，实时显示阶段进度并在就绪后直接输出；模型已就绪时完全静默。
 
 <div align="center">
-<img src="./docs/screenshots/remote-wake-demo.svg" width="680" alt="Mac 与 iPhone 远程首问唤醒进度示意">
-<br><sub>Mac（OpenCode / Paseo）与 iPhone（Paseo）冷启动进度 · 百分比为阶段刻度，不代表已读字节</sub>
+<table>
+<tr>
+<td align="center" valign="bottom">
+<img src="./docs/screenshots/remote-wake-mac.webp" width="480" alt="Mac 端 Paseo 远程首问唤醒实录"><br>
+<sub><b>Mac · Paseo</b>（2× 加速实录）</sub>
+</td>
+<td align="center" valign="bottom">
+<img src="./docs/screenshots/remote-wake-ios.webp" width="210" alt="iPhone 端 Paseo 远程首问唤醒实录"><br>
+<sub><b>iPhone · Paseo</b>（2× 加速实录）</sub>
+</td>
+</tr>
+</table>
+<sub>注：冷启动进度百分比为阶段刻度，不代表模型文件已读字节。</sub>
 </div>
 
 <br>
 
-## ✦ 更多界面
+## ✦ 界面一览
+
+按软件左侧导航栏从上到下依次展示各功能页面：
+
+### 首页
+选模型和引擎，一键加载或卸载；资源监控、本机/远程 API 网关与自动唤醒状态一屏看全。
 
 <div align="center">
-
-<img src="./docs/screenshots/monitor.png" width="680" alt="实时监控"><br>
-<sub>实时监控 · 实时 / 30 分钟 / 硬件信息，一键开启桌面 HUD</sub>
-
-<br><br>
-
-<img src="./docs/screenshots/settings.png" width="680" alt="设置"><br>
-<sub>设置 · 内存清理、游戏联动、远程共享与自动唤醒集中在一页</sub>
-
+<img src="./docs/screenshots/home.png" width="680" alt="NebulaGate 首页界面">
 </div>
 
-<details>
-<summary><b>模型库 · 引擎库 · 托盘图标</b></summary>
+### 模型库
+文字与绘图模型分类管理，只引用原路径、不复制大权重，支持校验文件与自定义显示名称。
+
+<div align="center">
+<img src="./docs/screenshots/models.png" width="680" alt="NebulaGate 模型库界面">
+</div>
+
+### 引擎库
+Strata、Basalt、ComfyUI 每个引擎一张卡片，下拉切换已装版本或导入本地组件。
+
+<div align="center">
+<img src="./docs/screenshots/engines.png" width="680" alt="NebulaGate 引擎库界面">
+</div>
+
+### 实时监控
+CPU、内存、GPU、显存与模型盘读写曲线，支持 30 分钟历史回看、游戏监测与一键开启桌面 HUD。
+
+<div align="center">
+<img src="./docs/screenshots/monitor.png" width="680" alt="NebulaGate 实时监控界面">
+</div>
+
+### 设置
+内存清理、游戏联动、Tailscale 远程共享与自动唤醒、HUD 常规选项集中在一页。
+
+<div align="center">
+<img src="./docs/screenshots/settings.png" width="680" alt="NebulaGate 设置界面">
+</div>
+
+<div align="center">
 <br>
-<div align="center">
-<img src="./docs/screenshots/models.png" width="680" alt="模型库"><br><sub>模型库 · 文字 / 绘图分类，自定义显示名称</sub><br><br>
-<img src="./docs/screenshots/engines.png" width="680" alt="引擎库"><br><sub>引擎库 · 每个引擎一张卡片，版本下拉切换</sub><br><br>
-<img src="./docs/preview.png" width="600" alt="托盘四态"><br><sub>托盘四态 · 待机 · 就绪 · 游戏让路 · 异常</sub>
+<img src="./docs/preview.png" width="560" alt="NebulaGate 系统托盘四态图标预览"><br>
+<sub>关闭主窗口后常驻系统托盘，四态图标对应待机、就绪、游戏让路与异常。</sub>
 </div>
-</details>
 
 <br>
 
@@ -152,6 +180,6 @@ docs/               图文教程、截图与技术文档
 <br>
 
 > [!NOTE]
-> **当前边界** · 唤醒进度是阶段刻度而非字节进度 · ControlNet 缺权重默认不启用 · 真实显存画质与 Mac / iOS 真机进度尚未完成实机验收 · Ledger 仅登记为暂缓实验
+> **当前边界** · 唤醒进度是阶段刻度而非字节进度 · ControlNet 缺权重默认不启用 · Paseo Mac/iOS 冷启动进度已完成实录，OpenCode Desktop GUI 插件与真实显存画质对比仍待进一步实机验收 · Ledger 仅登记为暂缓实验
 
 <div align="center"><sub>NebulaGate · 为一台常开的 Windows 显卡而写</sub></div>
