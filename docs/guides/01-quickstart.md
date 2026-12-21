@@ -16,7 +16,7 @@
   - 至少一个本地模型权重（或已有 Strata/Basalt 配置文件）
 
 > [!TIP]
-> 无需强制放在 `E:` 盘。程序会自动探测同级 `engines\`、`%LOCALAPPDATA%\NebulaGate\` 与系统 `PATH`；也可通过环境变量 `NEBULAGATE_MODELS_DIR`、`NATIVE_PREVIEW_PYTHON`、`NATIVE_PREVIEW_STRATA_ROOTS`、`NATIVE_PREVIEW_BASALT_ROOTS` 指定自定义目录。
+> 程序会自动探测同级 `engines\`、`%LOCALAPPDATA%\NebulaGate\` 与系统 `PATH`；也可通过环境变量 `NEBULAGATE_MODELS_DIR`、`NATIVE_PREVIEW_PYTHON`、`NATIVE_PREVIEW_STRATA_ROOTS`、`NATIVE_PREVIEW_BASALT_ROOTS` 指定自定义目录。
 
 ## 操作流程
 

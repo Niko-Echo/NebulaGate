@@ -36,9 +36,8 @@ flowchart TD
 - **共存**：文字模型和绘图同时占用显存，响应最快，适合显存充裕时使用。
 - **独占**：先卸载文字模型再出图，适合高分辨率、多图或参考图重绘。
 
-## 进阶说明与当前边界
-- 详细的 MCP 工具参数、区域控制、参考图 IP-Adapter 与三视图规范，请参阅 [WAI 绘图与 MCP 技术文档](../PASEO-WAI.md) 和 [WAI 画风指南](../WAI-STYLE-GUIDE.md)。
-- **当前边界**：ControlNet 因缺少权重默认未启用；不同显卡上的真实显存峰值与出图画质需以你本机实测为准。
+## 进阶说明
+- 详细的 MCP 工具参数、区域控制、参考图 IP-Adapter、三视图与 ControlNet 说明，请参阅 [WAI 绘图与 MCP 技术文档](../PASEO-WAI.md)、[ControlNet 说明](../CONTROLNET.md) 和 [WAI 画风指南](../WAI-STYLE-GUIDE.md)。
 
 ---
 [← 上一篇：① 快速上手](./01-quickstart.md) · [下一篇：③ 手机远程与自动唤醒 →](./03-remote-wake.md)

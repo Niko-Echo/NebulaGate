@@ -4,8 +4,6 @@
 
 # NebulaGate
 
-**本地显卡的安静闸门**
-
 一键加载本地模型 · 按需出图 · 游戏自动让路 · 离开电脑也能远程唤醒
 
 <a href="./docs/guides/01-quickstart.md"><img src="./docs/buttons/quickstart.svg" alt="5 分钟快速上手" height="38"></a>
