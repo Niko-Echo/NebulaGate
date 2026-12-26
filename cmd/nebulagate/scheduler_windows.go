@@ -541,7 +541,9 @@ func (s *imageSupervisor) dispatch(cfg imageConfig, job *imageJob, canceled func
 // Check task cancellation even if a Comfy request is stuck waiting for I/O.
 func watchJob(ctx context.Context, canceled func() bool) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		t := time.NewTicker(350 * time.Millisecond)
 		defer t.Stop()
 		for {
@@ -556,5 +558,9 @@ func watchJob(ctx context.Context, canceled func() bool) (context.Context, conte
 			}
 		}
 	}()
-	return ctx, cancel
+	// A tick may already be reading the job on disk when cancellation wins.
+	return ctx, func() {
+		cancel()
+		<-done
+	}
 }

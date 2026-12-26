@@ -2,7 +2,7 @@
 
 > [!TIP]
 > **不想手动折腾配置？只需 2 步：**
-> 1. 点击直接下载 👉 [**AGENT-SETUP.md（Release 直链）**](https://github.com/Niko-Echo/NebulaGate/releases/download/v0.1.0-preview.1/AGENT-SETUP.md)（或直接复制本页内容）。
+> 1. 点击直接下载 👉 [**AGENT-SETUP.md（Release 直链）**](https://github.com/Niko-Echo/NebulaGate/releases/latest/download/AGENT-SETUP.md)（或直接复制本页内容）。
 > 2. 把文件发给你的任意 AI Agent（Codex、Claude Code、OpenCode、Cursor、Antigravity 等），并复制下面这句话发给它：
 >
 > ```text
@@ -30,7 +30,7 @@
 - 系统版本（确认 Windows 10 / 11 x64）；
 - 显卡型号与显存（`nvidia-smi --query-gpu=name,memory.total --format=csv,noheader`，若无则注明）；
 - 可用磁盘空间（检查系统盘与用户存放模型的盘符）；
-- 是否已安装 `python`（版本是否为 3.12+）、是否已有本地 Strata / Basalt 推理引擎目录、ComfyUI 便携包目录或模型权重目录。
+- 是否已安装 Python 3.12 x64、是否已有本地 Strata / Basalt 推理引擎目录、ComfyUI 便携包目录或模型权重目录。
 
 根据体检结果给出安装包建议：
 - **没有 Python 3.12 或不想折腾环境** → 推荐 **Full 版**（`NebulaGate-Full-Setup-x64.exe`，自带私有运行工具链）；
@@ -39,13 +39,14 @@
 ### Step 1 · 下载、校验与安装
 1. 征得用户确认后，引导或协助从 `https://github.com/Niko-Echo/NebulaGate/releases` 下载对应版本的安装包与 `SHA256SUMS.txt`。
 2. 运行 `Get-FileHash <安装包路径> -Algorithm SHA256` 并与 `SHA256SUMS.txt` 比对，确认完全一致。
-3. 提醒用户：当前预览版**未代码签名**，运行安装程序时若触发 Windows SmartScreen，点击「更多信息 → 仍要运行」即可。由用户完成图形化安装并启动 NebulaGate。
+3. 当前 `0.1.0-preview.2` **未代码签名**。校验异常或系统阻止时停止并告知用户。请用户先退出旧版、共享助手和工具终端，按同版 `Windows-Install.md` 完成安装。Lite 可直接升级 Full，反向需先卸载。
 
 ### Step 2 · 路径与引擎/模型对接
 1. 询问用户是否已有本地模型或引擎目录；如有，可按需帮用户设置**用户级环境变量**（避免强依赖固定盘符）：
    - `NEBULAGATE_MODELS_DIR`：自定义模型根目录（供 ComfyUI / WAI 等自动识别）
    - `NATIVE_PREVIEW_STRATA_ROOTS` / `NATIVE_PREVIEW_BASALT_ROOTS`：补充引擎探测目录
-   - `NATIVE_PREVIEW_PYTHON`：仅 Lite 版需要手动指定 Python 时使用
+   - `NATIVE_PREVIEW_PYTHON`：手动指定 Python 3.12 x64，会覆盖 Full 的私有解释器
+   - `NEBULAGATE_PORT`：网关端口 1–65535，默认 47834；更改后重启并同步客户端
 2. 引导用户在 NebulaGate 界面按顺序完成 3 步：
    - **引擎库** → 扫描或导入本地 Strata / Basalt 引擎；
    - **模型库** → 导入已有配置或本地模型权重（仅引用原路径，不复制大文件）；
@@ -54,19 +55,20 @@
 ### Step 3 · 本机客户端接入（可选）
 若用户希望把 NebulaGate 接入 OpenCode 或其他 OpenAI 兼容客户端：
 1. 先备份目标配置文件；
-2. 写入本机网关地址 `http://127.0.0.1:47834/v1` 与首页就绪的模型 ID；
+2. 写入本机网关地址 `http://127.0.0.1:47834/v1`（自定义时替换端口）与首页就绪的实际模型 ID；
 3. 密钥字段留空或填 `<PASTE_YOUR_GATEWAY_KEY>`，提醒用户从 NebulaGate 首页点击 **复制网关密钥** 自行粘贴。
 
 ### Step 4 · 按需扩展（仅用户明确需要时执行）
 询问用户是否需要以下进阶能力，需要哪项再按对应文档协助：
-- **按需绘图（ComfyUI + WAI SDXL）**：参阅 `docs/guides/02-image-generation.md`；
+- **按需绘图**：WAI、通用检查点及 Anima 需另备 ComfyUI 与权重。Anima 还需对应文本编码器和 VAE。单图宽高 64–2048、8 的倍数，默认 832×1216。不要替用户下载权重或启动推理；
 - **手机/Mac 远程访问与首问自动唤醒**：参阅 `docs/guides/03-remote-wake.md` 与 `plugins/README.md`（提醒用户区分“聊天密钥”与“控制台密钥”）；
 - **游戏自动让路与内存清理**：参阅 `docs/guides/04-game-monitor-faq.md`（提醒按实际游戏 EXE 添加规则，不要添加 Steam/加速器）。
 
 ### Step 5 · 最终验收
 1. 用不带密钥的只读请求测试本机网关端口是否已监听：
    ```powershell
-   curl.exe -s -o NUL -w "http=%{http_code}`n" http://127.0.0.1:47834/v1/models
+    $port = 47834 # 如有自定义，请改为启动器实际端口
+    curl.exe --noproxy "*" -s -o NUL -w "http=%{http_code}`n" "http://127.0.0.1:$port/v1/models"
    ```
-   （返回 `401` 说明网关已正常启动且鉴权生效；返回 `200` 仅在无鉴权模式出现。）
+    （预期 `401`，说明该端口要求鉴权；若返回 `200`，请先确认目标进程及访问控制。）
 2. 向用户输出简明完成总结：已安装版本、已配置的目录/环境变量、以及下一步在客户端发第一条消息的提示。

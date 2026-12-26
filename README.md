@@ -139,7 +139,7 @@ CPU、内存、GPU、显存与模型盘读写曲线，支持 30 分钟历史回�
 
 | | 教程 | 内容 |
 |:-:|---|---|
-| ⚡ | [**Agent 快速安装指南**](./docs/guides/AGENT-SETUP.md) | 不想手动折腾？[下载 AGENT-SETUP.md](https://github.com/Niko-Echo/NebulaGate/releases/download/v0.1.0-preview.1/AGENT-SETUP.md) 直接扔给任意 AI Agent 帮你体检并完成配置 |
+| ⚡ | [**Agent 快速安装指南**](./docs/guides/AGENT-SETUP.md) | 不想手动折腾？[下载 AGENT-SETUP.md](https://github.com/Niko-Echo/NebulaGate/releases/latest/download/AGENT-SETUP.md) 直接扔给任意 AI Agent 帮你体检并完成配置 |
 | ① | [**5 分钟快速上手**](./docs/guides/01-quickstart.md) | 准备引擎 → 导入模型 → 一键加载 → 接入客户端 |
 | ② | [**按需绘图**](./docs/guides/02-image-generation.md) | ComfyUI 与 WAI 放置、三种显存模式 |
 | ③ | [**远程与自动唤醒**](./docs/guides/03-remote-wake.md) | Tailscale 授权、唤醒三档、Mac 进度插件 |
@@ -193,7 +193,7 @@ docs/               图文教程、截图与技术文档
 <br>
 
 > [!NOTE]
-> **当前边界（预览版 40）** · 唤醒进度为主机历史动态估算与客户端平滑插值（非已读字节） · Paseo 39 插件标为实验功能，OpenCode Desktop 2.4.4 插件待进一步真机验收 · ControlNet 仅完成 WAI SDXL 单图显式 Canny 单机实出图验证（缺权重时默认不启用） · 真实显存峰值与画质以本机环境为准
+> **当前边界（预览版 41）** · 唤醒进度为主机历史动态估算与客户端平滑插值（非已读字节） · Paseo 39 插件标为实验功能，OpenCode Desktop 2.4.4 插件待进一步真机验收 · ControlNet 仅完成 WAI SDXL 单图显式 Canny 单机实出图验证（缺权重时默认不启用） · 真实显存峰值与画质以本机环境为准
 
 ## ✦ 致谢与第三方项目
 

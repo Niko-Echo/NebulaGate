@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,11 +14,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,7 +29,25 @@ func TestImageProtocol(t *testing.T) { testImageProtocol(t, nil) }
 
 func testImageProtocol(t *testing.T, proxy func(int) http.Handler) {
 	t.Setenv("NATIVE_QWEN_IMAGE_MODEL", "Qwen-alias")
-	dir := t.TempDir()
+	// Windows can briefly report a nonempty directory after an atomic
+	// replacement. Retire the isolated fixture before TempDir removes its parent.
+	dir, err := os.MkdirTemp(t.TempDir(), "protocol-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for attempt := 0; ; attempt++ {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			if attempt >= 10 || !errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) {
+				t.Errorf("remove protocol fixture: %v", err)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
 	b := backend{script: filepath.Join(dir, "launcher.py")}
 	state := b.stateDir()
 	fixtureFile(t, state, "cache-auto.json", "false")
@@ -44,7 +65,14 @@ func testImageProtocol(t *testing.T, proxy func(int) http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer child.stop()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := child.native.Shutdown(ctx); err != nil {
+			t.Errorf("drain protocol gateway: %v", err)
+		}
+		child.stop()
+	}()
 	base := "http://" + child.native.Addr
 	if proxy != nil {
 		share := httptest.NewServer(proxy(child.native.port))
