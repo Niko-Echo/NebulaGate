@@ -13,6 +13,10 @@ import (
 )
 
 func bindComfyJob(job windows.Handle, pid uint32) error {
+	return bindOwnedJob(job, pid)
+}
+
+func bindOwnedJob(job windows.Handle, pid uint32) error {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {

@@ -95,7 +95,7 @@ func inlineImage(part map[string]any) ([]byte, bool) {
 // Match the live binding rather than the (possibly changed) home selection.
 func (g *nativeGateway) thinkingDefault(r *http.Request, body []byte) []byte {
 	rec, e := g.lastReady()
-	if e != nil || rec.Engine != "strata" || rec.Version != "0.1.74" || !strings.EqualFold(rec.Name, miaomiaoTextModel) {
+	if e != nil || rec.Engine != "strata" {
 		return body
 	}
 	run, e := g.activeRun()
@@ -263,20 +263,20 @@ func (g *nativeGateway) analyze(ctx context.Context, raw []byte) (string, error)
 		return "", errYieldSlot
 	}
 	defer slots.requests.RUnlock()
-	port, key, _, vision := g.gatewayChatTarget()
-	if !vision || port == g.port {
-		return "", errors.New("No ready Miaomiao vision backend; pixels not reviewed. WD tags alone cannot verify a visual match.")
+	port, key, name, vision := g.readyChatTarget()
+	if !vision || name == "" || port == g.port {
+		return "", errors.New("No ready vision backend; pixels not reviewed. WD tags alone cannot verify a visual match.")
 	}
-	return g.visionReview(ctx, port, key, data, waiReferenceInstruction+input.Prompt)
+	return g.visionReview(ctx, port, key, name, data, waiReferenceInstruction+input.Prompt)
 }
 
 // Direct to the managed backend, with no tools or gateway chat re-entry.
-func (g *nativeGateway) visionReview(ctx context.Context, port int, key string, data []byte, instruction string) (string, error) {
+func (g *nativeGateway) visionReview(ctx context.Context, port int, key, name string, data []byte, instruction string) (string, error) {
 	content := []any{
 		map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + http.DetectContentType(data) + ";base64," + base64.StdEncoding.EncodeToString(data)}},
 		map[string]string{"type": "text", "text": instruction},
 	}
-	payload, _ := json.Marshal(map[string]any{"model": miaomiaoTextModel, "stream": false, "max_tokens": 768, "chat_template_kwargs": map[string]bool{"enable_thinking": false}, "messages": []any{map[string]any{"role": "user", "content": content}}})
+	payload, _ := json.Marshal(map[string]any{"model": name, "stream": false, "max_tokens": 768, "chat_template_kwargs": map[string]bool{"enable_thinking": false}, "messages": []any{map[string]any{"role": "user", "content": content}}})
 	up, _ := http.NewRequestWithContext(ctx, "POST", "http://"+loopback+":"+strconv.Itoa(port)+"/v1/chat/completions", bytes.NewReader(payload))
 	up.Header.Set("Authorization", "Bearer "+key)
 	up.Header.Set("Content-Type", "application/json")
@@ -368,12 +368,19 @@ func (g *nativeGateway) withTagReceipt(ctx context.Context, run func(context.Con
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	snap := s.snapshotActive()
-	if !snap.elastic() || s.ctx.Err() != nil || s.gameBusy() || !s.ramOK() {
-		return "", errors.New("WD requires the managed elastic profile, CPU environment and sufficient free RAM.")
+	elastic := snap.elastic()
+	safe := func() bool {
+		return !snap.invalid && ctx.Err() == nil && s.ctx.Err() == nil && slots.waiting.Load() == 0 &&
+			!s.gameBusy() && s.ramOK() && s.stillCurrent(snap) && snap.elastic() == elastic
 	}
-	job := imageJob{}
-	if err := s.beforeImage(ctx, &job, &snap, func() bool { return ctx.Err() != nil }); err != nil || job.Cleanup != "completed standby" || ctx.Err() != nil || slots.waiting.Load() != 0 {
-		return "", errors.New("WD requires a fresh authorized standby cleanup receipt.")
+	if !safe() {
+		return "", errYieldSlot
+	}
+	if err := s.beforeImage(ctx, &imageJob{}, &snap, func() bool { return ctx.Err() != nil }); err != nil {
+		return "", err
+	}
+	if !safe() {
+		return "", errYieldSlot
 	}
 	return run(ctx)
 }

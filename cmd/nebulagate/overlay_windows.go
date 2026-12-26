@@ -276,7 +276,7 @@ func (m *monitorState) cells(c monitorConfig, its reading, now time.Time) []stri
 	if c.Detail < 3 {
 		return cells
 	}
-	add("CPU", s.cpu, "%", resourceColors[0], true)
+	cells = append(cells, stripCell{"CPU", cpuText(s, true), "", resourceColors[0], true})
 	add("GPU", s.gpu, "%", rgb(81, 225, 218), false)
 	if c.Detail < 4 {
 		return cells
@@ -338,6 +338,9 @@ func stripNumberWidths(dc uintptr) (rate, integer int32) {
 func layoutStrip(dc uintptr, dpi int, c monitorConfig, maxWidth int32, cells []stripCell) stripLayout {
 	px := func(n int) int32 { return int32((n*dpi + 48) / 96) }
 	padding, gap, dividerGap, labelGap := px(4), px(4), px(3), px(2)
+	if c.Detail >= 3 {
+		padding, gap, dividerGap, labelGap = px(3), px(2), px(2), px(1)
+	}
 	for size := c.FontSize; size >= 10; size-- {
 		font, _, _ := createFont.Call(uintptr(-px(size)), 0, 0, 0, 500,
 			0, 0, 0, 1, 0, 0, 4, 0, uintptr(unsafe.Pointer(utf16("Arial"))))
@@ -369,6 +372,9 @@ func layoutStrip(dc uintptr, dpi int, c monitorConfig, maxWidth int32, cells []s
 					x += stripExtent(dc, cell.label).X + labelGap
 				}
 				slot := rate
+				if cell.label == "CPU" {
+					slot = 2*integer + rate + stripExtent(dc, "%(°C) W").X
+				}
 				if cell.unit == "%" || cell.unit == "°C" {
 					slot = integer
 				}

@@ -19,12 +19,14 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from game_watch import GameWatch, exe_path
 
 if sys.platform == "win32":
     from winjob import Job, enable_console_interrupts, try_lock
 
 
+sys.modules.setdefault('launcher', sys.modules[__name__])
 SCRIPT = Path(__file__).resolve()
 STATE = SCRIPT.parent / ".state"
 PACKAGE_ROOT = SCRIPT.parent.parent
@@ -286,19 +288,17 @@ def cache_after_setting():
 
 
 def clean_cache():
-    from wincache import cleanup
-
     with control_lock():
         if is_live(active_run()):
             result = {"outcome": "skipped", "reason": "an owned model is active or starting"}
         else:
-            result = cleanup(STATE, allow_elevation=True)
+            result = measured_cleanup()
     print(json.dumps(result))
     return {"completed": 0, "partial": 1, "failed": 1, "skipped": 2, "cancelled": 3}[result["outcome"]]
 
 
 # The native preview build requires explicit opt-in before prompting.
-AUTO_CACHE_PROMPTS = True
+AUTO_CACHE_PROMPTS = False
 
 
 # Every actual load cleans first, whatever happened before it: the setting
@@ -306,12 +306,15 @@ AUTO_CACHE_PROMPTS = True
 # cleanup of this same unload-to-load transition are the only skips.
 def cleaned_after_unload(run):
     try:
-        done = read_json(STATE / "cache-after-done.json")
+        receipt = STATE / "cache-after-done.json"
+        done = read_json(receipt)
+        age = time.time() - receipt.stat().st_mtime
+        receipt.unlink()
     except (OSError, ValueError):
         return False
     return (isinstance(done, dict) and isinstance(done.get("run"), str)
             and done.get("run") != run.name
-            and done.get("outcome") in ("completed", "partial"))
+            and 0 <= age < 90 and done.get("outcome") == "completed")
 
 
 def automatic_cache_skip_reason(run):
@@ -324,6 +327,41 @@ def automatic_cache_skip_reason(run):
     return None
 
 
+def load_marker(run, name):
+    # Exclusive creation preserves the first observation across probe retries.
+    try:
+        (run / name).touch(exist_ok=False)
+    except OSError:
+        pass
+
+
+def measured_cleanup(run=None):
+    from wincache import cleanup
+    marker = run / "cache-cleaning" if run is not None else None
+    if marker is not None:
+        load_marker(run, "load-clean-start")
+        try:
+            marker.touch()
+        except OSError:
+            pass
+    try:
+        result = cleanup()
+    finally:
+        if marker is not None:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                pass
+    if result.get("outcome") in ("completed", "partial") and result.get("observed_unix"):
+        try:
+            write_json(STATE / "cache-last.json", {k: result.get(k) for k in (
+                "observed_unix", "outcome", "available_before_bytes",
+                "available_after_bytes", "observed_delta_bytes")})
+        except OSError:
+            pass
+    return result
+
+
 def automatic_cache_cleanup(run, *, restoring, cache_consent=False):
     try:
         reason = automatic_cache_skip_reason(run)
@@ -332,10 +370,8 @@ def automatic_cache_cleanup(run, *, restoring, cache_consent=False):
                 return
             result = {"outcome": "skipped", "reason": reason}
         else:
-            from wincache import cleanup
-
             # Restores are unattended; don't open a consent dialog from the watcher.
-            result = cleanup(STATE, allow_elevation=not restoring and (AUTO_CACHE_PROMPTS or cache_consent))
+            result = measured_cleanup(run)
     except (LauncherError, OSError, ValueError, KeyError, TypeError) as exc:
         result = {"outcome": "failed", "reason": f"automatic cache cleanup error ({type(exc).__name__})"}
     try:
@@ -365,11 +401,9 @@ def automatic_cache_after(run):
     try:
         if not cache_after_setting():
             return
-        from wincache import cleanup
-
         # The supervisor's model guard is already released here, so cleanup
         # runs without the model mutex and never needs a prompt.
-        result = cleanup(STATE, allow_elevation=True)
+        result = measured_cleanup()
     except (LauncherError, OSError, ValueError, KeyError, TypeError) as exc:
         result = {"outcome": "failed", "reason": f"automatic cache cleanup error ({type(exc).__name__})"}
     try:
@@ -381,17 +415,12 @@ def automatic_cache_after(run):
 
 @contextmanager
 def model_cache_guard():
-    # An expired permit prevents new cleanup calls. An elevated child already
-    # inside a native call still owns the exclusive lock until cleanup returns.
-    deadline = time.monotonic() + 5
-    while True:
-        with try_lock(STATE / "cache.lock", shared=True) as locked:
-            if locked:
-                yield
-                return
-        if time.monotonic() >= deadline:
-            raise LauncherError("Windows memory cleanup is still in progress; retry start.")
-        time.sleep(0.025)
+    from wincache import model_guard
+
+    with model_guard() as locked:
+        if not locked:
+            raise LauncherError("Windows memory cleanup or another model is active; retry start.")
+        yield
 
 
 def model_list(port, key):
@@ -478,12 +507,18 @@ def await_ready(run, worker, config, key, timeout, port):
                 if not isinstance(ready, dict):
                     raise LauncherError("Invalid server ready record.")
                 bound_port = ready.get("port") or ready.get("bound_port")
+                if type(bound_port) is int and 0 < bound_port <= 65535:
+                    load_marker(run, "load-verify")
                 check_models(bound_port, config["model_name"], key)
+                if config.get("vision"):
+                    from preview_bridge import verify_vision
+                    verify_vision(model_list(bound_port, key), config["model_name"])
             else:
                 bound_port = port
                 if not check_basalt_models(port, config, key, startup=True):
                     time.sleep(0.1)
                     continue
+                load_marker(run, "load-verify")
         except (OSError, http.client.HTTPException):
             time.sleep(0.1)
             continue
@@ -509,6 +544,8 @@ def serve(run, server_root):
     os.environ["STRATA_API_KEY"] = (STATE / "api.key").read_text(encoding="ascii")
     try:
         from serve import server
+        from preview_bridge import install_effective_metrics
+        install_effective_metrics(server)
 
         def interrupt_on_close():
             sys.stdin.buffer.read(1)
@@ -533,6 +570,9 @@ def serve_basalt(run, root, exe):
     enable_console_interrupts()
     signal.signal(signal.SIGINT, lambda *_: None)
     command = [exe, "serve", "--config", str(run / "config.json")]
+    preview_python = os.getenv("NATIVE_PREVIEW_BASALT_PYTHON")
+    if preview_python:
+        command += ["--python", preview_python]
     if BUNDLED_PYTHON.is_file() and Path(root).resolve() == PACKAGE_ROOT / "basalt":
         command += ["--python", str(BUNDLED_PYTHON)]
     command += ["--api-key-file", str(run / "api.key")]
@@ -551,12 +591,24 @@ def serve_basalt(run, root, exe):
         return backend.wait()
 
 
+def idle_shutdown(run):
+    try:
+        with (run / "stop").open("rb") as f:
+            return f.read(14) == b"idle-grace-v1"
+    except OSError:
+        return False
+
+
 def run_server(run, server_root, preset, key, timeout, backend, restored_config=None):
     command = [sys.executable, "-B", str(SCRIPT)]
     options = {"creationflags": subprocess.CREATE_NO_WINDOW}
     port = None
     if backend == "basalt":
-        config = restored_config if restored_config is not None else basalt_config(Path(preset["source"]))
+        config = restored_config
+        if config is None:
+            config = preset.get("_native_basalt_config")
+        if config is None:
+            config = basalt_config(Path(preset["source"]))
         # Basalt 0.7 does not report the OS-assigned port for --port 0.
         # Select an ephemeral port; a per-run key guards the subsequent probe.
         with socket.socket() as probe:
@@ -571,15 +623,16 @@ def run_server(run, server_root, preset, key, timeout, backend, restored_config=
         options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
         details = {"backend": backend}
     else:
-        config = preset
+        config = {key: value for key, value in preset.items() if key != "_native_launch"}
         config.update(cwd=str(run), log=str(run / "engine.log"), port=0)
         command += ["_serve", str(run), server_root]
-        details = {"model": config["model_name"]}
+        details = {"model": config["model_name"], "vision": bool(config.get("vision"))}
     write_json(run / "config.json", config)
     forced = False
     worker = None
     try:
-        with Job() as job:
+        from preview_bridge import emergency_watch
+        with Job() as job, emergency_watch(run, job):
             if (run / "stop").exists():
                 return False
             worker = subprocess.Popen(
@@ -590,12 +643,24 @@ def run_server(run, server_root, preset, key, timeout, backend, restored_config=
             try:
                 job.add(worker)
                 assigned = True
+                if (run / "stop").exists():
+                    return False
                 worker.stdin.write(b"S")
                 worker.stdin.flush()
                 port = await_ready(run, worker, config, key, timeout, port)
                 if port is not None:
                     with control_lock():
                         if not (run / "stop").exists():
+                            if worker.poll() is not None:
+                                raise LauncherError("HTTP server exited during readiness checks.")
+                            native = preset.get("_native_launch")
+                            if native is not None:
+                                from preview_bridge import remember_ready
+                                remember_ready(run, native, config)
+                            try:
+                                (run / "idle-grace-v1").touch()
+                            except OSError:
+                                pass
                             record(run, "ready", port=port, **details)
                 while not (run / "stop").exists():
                     if worker.poll() is not None:
@@ -606,7 +671,13 @@ def run_server(run, server_root, preset, key, timeout, backend, restored_config=
                     worker.stdin.close()
                 except BrokenPipeError:
                     pass
-                if assigned:
+                if assigned and idle_shutdown(run):
+                    # Never escalate an idle request by timing out and closing
+                    # the kill-on-close job. Explicit emergency_watch stays live.
+                    worker.wait()
+                    while job.has_processes():
+                        time.sleep(0.1)
+                elif assigned:
                     try:
                         forced = worker.wait(timeout=STOP_GRACE) != 0
                     except subprocess.TimeoutExpired:
@@ -664,11 +735,25 @@ def supervise(run, server_root, timeout, *, cache_consent=False):
                 write_json(run / "launch.json", {
                     "preset": config, "server_root": server_root, "timeout": timeout,
                 })
+                from preview_bridge import claim_run
+                claim_run(run)
                 record(run, "starting")
                 write_json(STATE / "active.json", {"run": run.name})
-            automatic_cache_cleanup(run, restoring=restoring, cache_consent=cache_consent)
+            if (run / "stop").exists():
+                record(run, "stopped", forced=False)
+                return 0
+            if config.get("vision"):
+                from preview_bridge import vision_cleanup
+                vision_cleanup(run, config)
+            else:
+                automatic_cache_cleanup(run, restoring=restoring, cache_consent=cache_consent)
             with model_cache_guard():
-                forced = run_server(run, server_root, config, key, timeout, backend, restored_config)
+                try:
+                    forced = run_server(run, server_root, config, key, timeout, backend, restored_config)
+                except (LauncherError, OSError):
+                    if not (run / "force-accepted").exists():
+                        raise
+                    forced = True
             record(run, "stopped", forced=forced)
             automatic_cache_after(run)
         except LauncherError as exc:
@@ -681,7 +766,8 @@ def supervise(run, server_root, timeout, *, cache_consent=False):
 
 
 def spawn_supervisor(server_root, timeout, *, resume=None, preset=None, cache_consent=False):
-    run = STATE / secrets.token_hex(16)
+    from preview_bridge import allocate_run
+    run = allocate_run(preset)
     run.mkdir()
     if resume is not None:
         write_json(run / "resume.json", resume)
@@ -1189,6 +1275,33 @@ class ShareEvents:
                 self.snapshot = (phase, url, None, True)
 
 
+def desktop_wake_enabled():
+    def unique(items):
+        if len(dict(items)) != len(items):
+            raise ValueError("Duplicate setting")
+        return dict(items)
+
+    try:
+        raw = (STATE / "remote-wake-v2.json").read_bytes()
+    except FileNotFoundError:
+        try:
+            return (STATE / "remote-wake-v1").read_bytes().strip().lower() in (b"on", b"auto")
+        except OSError:
+            return False
+    except OSError:
+        return False
+    try:
+        p = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        return (type(p) is dict and len(p) == 7 and type(p["schema"]) is int and p["schema"] == 2
+                and p["mode"] in ("on", "custom")
+                and type(p["pause_on_manual_unload"]) is bool and type(p["pause_on_game"]) is bool
+                and type(p["idle_unload_min"]) is int and p["idle_unload_min"] in (0, 1, 5, 10, 15, 30, 60, 120)
+                and type(p["wake_timeout_sec"]) is int and p["wake_timeout_sec"] in (90, 120, 180)
+                and type(p["cooldown_sec"]) is int and p["cooldown_sec"] in (10, 30, 60))
+    except (ValueError, KeyError, RecursionError):
+        return False
+
+
 class GatewayShare:
     def __init__(self, port, exe, hostname, publish, private_output):
         self.port = port
@@ -1224,8 +1337,7 @@ class GatewayShare:
     def poll(self):
         if self.phase == "waiting_for_model":
             try:
-                marker = STATE / "remote-wake-v1"
-                wake = self.private_output is not None and marker.is_file() and marker.read_bytes() == b"on"
+                wake = self.private_output is not None and desktop_wake_enabled()
                 if not wake:
                     target = gateway_target()
                     if target is None or target[0] == self.port:

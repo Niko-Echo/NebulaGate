@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -161,6 +160,8 @@ func (s *imageSupervisor) claimAndRun(jobs []imageSummary) {
 		return
 	}
 	var job imageJob
+	unlock := slots.requests.Unlock
+	sharedLease := false
 	jobMu.Lock()
 	found := false
 	for i := len(jobs) - 1; i >= 0; i-- { // listImageJobs is newest-first
@@ -180,22 +181,31 @@ func (s *imageSupervisor) claimAndRun(jobs []imageSummary) {
 		if job.Portable && job.Mode != soleMode {
 			jobMu.Unlock()
 			id := job.ID
-			acquired := s.snapshotActive().elastic() && slots.drain(s.ctx, func() bool { return s.canceled(id) })
+			snap := s.snapshotActive()
+			acquired := false
+			if snap.shareable() && snap.elastic() {
+				acquired = slots.drain(s.ctx, func() bool { return s.canceled(id) })
+			} else if snap.shareable() && directRoom(job.Mode, s.free()) && slots.requests.TryRLock() {
+				// No model transition or cleanup: an existing stream can be
+				// waiting for this very image, so never drain it.
+				acquired, sharedLease, unlock = true, true, slots.requests.RUnlock
+			}
 			jobMu.Lock()
 			if acquired {
 				job, err = readImageJob(s.stateDir(), id)
 				found = err == nil && job.Phase == "queued"
 				if !found {
-					slots.requests.Unlock()
+					unlock()
 				}
 			}
 		}
 	}
 	if found {
+		job.sharedLease = sharedLease
 		job.Phase, job.Started, job.Cleanup = "running", time.Now().Format(time.RFC3339), ""
 		found = writeImageJob(s.stateDir(), job) == nil
 		if !found {
-			slots.requests.Unlock()
+			unlock()
 		}
 	}
 	jobMu.Unlock()
@@ -207,7 +217,7 @@ func (s *imageSupervisor) claimAndRun(jobs []imageSummary) {
 	defer slots.activity.begin()()
 	defer func() {
 		if !s.resetDeferred {
-			slots.requests.Unlock()
+			unlock()
 		}
 	}()
 	cfg, err := loadImageConfig(s.stateDir())
@@ -390,18 +400,8 @@ func (s *imageSupervisor) runComfySlot(cfg imageConfig, comp *comfyClient, graph
 		return errImageComfyCanceled
 	}
 	if cfg.portable {
-		var info struct {
-			Loader struct {
-				Input struct {
-					Required struct {
-						Names []json.RawMessage `json:"ckpt_name"`
-					} `json:"required"`
-				} `json:"input"`
-			} `json:"CheckpointLoaderSimple"`
-		}
-		var names []string
-		if comp.do(jobCtx, "GET", "/object_info/CheckpointLoaderSimple", nil, &info) != nil || len(info.Loader.Input.Required.Names) == 0 || json.Unmarshal(info.Loader.Input.Required.Names[0], &names) != nil || !slices.Contains(names, filepath.Base(cfg.weight())) {
-			return errors.New("ComfyUI 未识别所选检查点")
+		if err := cfg.checkLoaders(jobCtx, comp, graph); err != nil {
+			return err
 		}
 	}
 	if jobCtx.Err() != nil {
@@ -670,10 +670,10 @@ func comfyArgs(cfg imageConfig) []string {
 func (s *imageSupervisor) spawnComfy(cfg imageConfig) (func(), error) {
 	args := comfyArgs(cfg)
 	if cfg.portable && cfg.checkpoint != "" {
-		// JSON is a YAML subset. Give this checkpoint directory precedence,
+		// JSON is a YAML subset. Give the selected model directories precedence,
 		// without copying weights or editing the installation.
 		paths := filepath.Join(filepath.Dir(cfg.Output), "launcher-paths.yaml")
-		data, err := json.Marshal(map[string]any{"launcher": map[string]any{"is_default": true, "checkpoints": filepath.Dir(cfg.checkpoint)}})
+		data, err := json.Marshal(map[string]any{"launcher": locateImageModel(cfg.checkpoint).paths()})
 		if err != nil {
 			return nil, err
 		}

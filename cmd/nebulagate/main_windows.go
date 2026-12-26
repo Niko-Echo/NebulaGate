@@ -1847,6 +1847,12 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 			a.endCaptionDrag(captionCancelled)
 			a.dismissAdvancedHelp()
 		}
+	case 0x0218: // WM_POWERBROADCAST
+		if wp == 4 || wp == 7 || wp == 18 {
+			a.sampler.sensors.invalidate()
+			a.sampler.sensors.apply(&a.monitor.sample, time.Now())
+			a.resourceView.nextHost = time.Time{}
+		}
 	case 0x0002: // WM_DESTROY
 		a.destroyed = true
 		a.endCaptionDrag(captionAbandoned)
@@ -1854,7 +1860,9 @@ func windowProc(hwnd uintptr, code uint32, wp, lp uintptr) uintptr {
 		a.hideGameToast()
 		a.removeTray(hwnd)
 		a.stopUITimers()
-		a.sampler.energy.close()
+		a.sampler.sensors.invalidate()
+		// PDH may still be opening counters while the window is closing.
+		go a.sampler.sensors.meter.close()
 		user.NewProc("PostQuitMessage").Call(0)
 		return 0
 	case 0x0010: // WM_CLOSE

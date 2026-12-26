@@ -34,7 +34,8 @@ const (
 	imageMaxNegative     = 2000
 	imageMaxSession      = 128
 	imageMinDimension    = 64
-	imageMaxDimension    = 4096
+	imageMaxDimension    = 2048
+	imageMaxPixels       = 4194304
 	imageMaxSeed         = 1<<48 - 1
 	imageMaxRequestBody  = 64 << 10
 	imageMaxViewBytes    = 32 << 20
@@ -138,6 +139,11 @@ func (c imageConfig) problem() string {
 func (c imageConfig) entryProblem() string {
 	if c.portable && (!validCheckpoint(c.weight()) || !regular(c.weight())) {
 		return "绘图权重缺失或路径无效"
+	}
+	if c.portable && c.workflowID() == animaID {
+		if _, _, err := locateImageModel(c.checkpoint).companions(); err != nil {
+			return err.Error()
+		}
 	}
 	if !regular(c.Python) {
 		return "ComfyUI Python 不存在：" + c.Python
@@ -251,10 +257,28 @@ func (c imageConfig) template(id string) (imageTemplate, error) {
 		return loadImageTemplate(c.Workflows, id)
 	}
 	var tpl imageTemplate
-	if id != c.workflowID() || json.Unmarshal(waiTemplate, &tpl) != nil {
+	if id != c.workflowID() {
 		return tpl, fmt.Errorf("请选择 %s", c.workflowID())
 	}
-	tpl.Workflow["1"].Inputs["ckpt_name"] = filepath.Base(c.weight())
+	layout := locateImageModel(c.weight())
+	raw := waiTemplate
+	if layout.anima {
+		raw = animaTemplate
+	}
+	if err := json.Unmarshal(raw, &tpl); err != nil {
+		return tpl, err
+	}
+	if layout.anima {
+		clip, vae, err := layout.companions()
+		if err != nil {
+			return tpl, err
+		}
+		tpl.Workflow["1"].Inputs["unet_name"] = layout.name
+		tpl.Workflow["clip"].Inputs["clip_name"] = clip
+		tpl.Workflow["vae"].Inputs["vae_name"] = vae
+	} else {
+		tpl.Workflow["1"].Inputs["ckpt_name"] = layout.name
+	}
 	return tpl, validateImageTemplate(tpl)
 }
 
@@ -268,6 +292,10 @@ func loadImageTemplate(dir, id string) (imageTemplate, error) {
 	}
 	if err := validateImageTemplate(tpl); err != nil {
 		return tpl, err
+	}
+	// An exported built-in template has no portable selection in file mode.
+	if n := tpl.Workflow["1"]; id == waiID && n.ClassType == "CheckpointLoaderSimple" && n.Inputs["ckpt_name"] == "" {
+		n.Inputs["ckpt_name"] = waiFile
 	}
 	return tpl, nil
 }
@@ -302,7 +330,7 @@ func applyImageFields(tpl imageTemplate, job imageJob) map[string]imageNode {
 	set("width", job.Width)
 	set("height", job.Height)
 	set("seed", seed)
-	if v := job.Advanced; job.Portable && v != nil {
+	if v := job.Advanced; job.Portable && job.Workflow != animaID && v != nil {
 		inputs := graph["5"].Inputs
 		inputs["sampler_name"], inputs["scheduler"] = v["sampler"], v["scheduler"]
 		inputs["steps"], inputs["cfg"] = v.number("steps"), v.decimal("cfg")
@@ -314,6 +342,7 @@ func applyImageFields(tpl imageTemplate, job imageJob) map[string]imageNode {
 // ---------- job records ----------
 
 type imageJob struct {
+	sharedLease bool // In-memory only: claimed alongside an existing text stream.
 	LocalEdit bool `json:"local_edit,omitempty"`
 	ProbeGuidance  bool     `json:"probe_guidance,omitempty"`
 	GuidanceStatus string   `json:"guidance_status,omitempty"`
@@ -449,6 +478,12 @@ func imageDimensionOK(value int) bool {
 }
 
 func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
+	if cfg.portable && cfg.workflowID() == animaID {
+		cfg.advanced = nil
+		if req.view != 0 || req.edit != nil || req.refInput != nil || len(req.front) != 0 || req.probeGuidance || req.waiStyle != "" {
+			return imageJob{}, errAnimaFeature
+		}
+	}
 	var defaults uint8
 	var presetPositive string
 	waiTool := req.waiTool && req.Workflow == waiID
@@ -501,9 +536,6 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 		if req.Height == 0 {
 			req.Height = 1216
 		}
-		if req.Width > 1536 || req.Height > 1536 || req.Width*req.Height > 1024*1024 {
-			return imageJob{}, errors.New("WAI 图像不能超过 1 Mi 像素")
-		}
 	}
 	if !imageWorkflowID.MatchString(req.Workflow) {
 		return imageJob{}, errors.New("工作流 ID 无效（仅允许小写字母、数字、下划线和连字符）")
@@ -534,6 +566,9 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 			return imageJob{}, err
 		}
 	}
+	if waiTool {
+		req.Prompt, req.Negative = waiQualityDefaults(req.Prompt, req.Negative, jobRegions)
+	}
 	if prompt := utf8.RuneCountInString(req.Prompt); prompt < 1 || prompt > imageMaxPrompt {
 		return imageJob{}, fmt.Errorf("prompt 长度需在 1–%d 之间", imageMaxPrompt)
 	}
@@ -545,6 +580,10 @@ func validateImageRequest(cfg imageConfig, req imageRequest) (imageJob, error) {
 	}
 	if !imageDimensionOK(req.Height) {
 		return imageJob{}, fmt.Errorf("height 需在 %d–%d 之间且为 8 的倍数", imageMinDimension, imageMaxDimension)
+	}
+	if req.Width*req.Height > imageMaxPixels || (req.view != 0 || req.edit != nil) &&
+		(req.Width > 1536 || req.Height > 1536 || req.Width*req.Height > 1<<20) {
+		return imageJob{}, errors.New("出图尺寸超过限制")
 	}
 	seed := int64(-1)
 	if req.Seed != nil {
@@ -593,9 +632,6 @@ func queueToolImage(stateDir string, cfg imageConfig, req imageRequest) (imageJo
 		}
 		if req.Height == 0 {
 			req.Height = 1216
-		}
-		if req.Width*req.Height > 1<<20 {
-			return imageJob{}, errors.New("出图尺寸超过限制")
 		}
 	}
 	job, err := validateImageRequest(cfg, req)

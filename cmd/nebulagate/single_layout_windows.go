@@ -30,7 +30,7 @@ func layoutHalf(s string) string {
 }
 func halfPreview(b []byte, side string) []byte {
 	cfg, e := png.DecodeConfig(bytes.NewReader(b))
-	if e != nil || cfg.Width < 2 || cfg.Width > 1536 || cfg.Height > 1536 || cfg.Width*cfg.Height > 1<<20 {
+	if e != nil || cfg.Width < 2 || cfg.Width > imageMaxDimension || cfg.Height > imageMaxDimension || cfg.Width*cfg.Height > imageMaxPixels {
 		return nil
 	}
 	im, e := png.Decode(bytes.NewReader(b))

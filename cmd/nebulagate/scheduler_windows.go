@@ -95,7 +95,38 @@ func imageReceipt(standby bool, result cacheauth.Result, err error) (string, err
 	return text, errors.New("未确认加载前清理完成 · " + text)
 }
 
+func (snap imageSnapshot) shareable() bool {
+	return !snap.invalid && snap.live && snap.resolved &&
+		(snap.record.Engine == "strata" || snap.record.Engine == "basalt")
+}
+
+func (s *imageSupervisor) stillCurrent(snap imageSnapshot) bool {
+	now := s.snapshotActive()
+	if now.invalid || now.run != snap.run || now.epoch != snap.epoch || now.live != snap.live {
+		return false
+	}
+	if !now.live {
+		return true
+	}
+	if !now.shareable() || now.record.Engine != snap.record.Engine || now.record.Run != snap.record.Run {
+		return false
+	}
+	var state struct{ Phase, Backend string }
+	_, stopErr := os.Stat(filepath.Join(now.run, "stop"))
+	return errors.Is(stopErr, os.ErrNotExist) && readJSON(filepath.Join(now.run, "status.json"), &state) == nil &&
+		state.Phase == "ready" && (state.Backend == now.record.Engine || state.Backend == "")
+}
+
 func (s *imageSupervisor) beforeImage(ctx context.Context, job *imageJob, snap *imageSnapshot, canceled func() bool) error {
+	if snap != nil {
+		if !s.stillCurrent(*snap) {
+			return errors.New("managed model changed")
+		}
+		if !snap.elastic() {
+			job.Cleanup = "skipped standby: non-elastic profile"
+			return nil
+		}
+	}
 	b := s.app.backend
 	on, err := b.cacheAutoSetting()
 	if err != nil {
@@ -125,14 +156,7 @@ func (s *imageSupervisor) beforeImage(ctx context.Context, job *imageJob, snap *
 	}
 	defer slots.requests.Unlock()
 	current := func() bool {
-		now := s.snapshotActive()
-		if now.invalid || now.run != snap.run || now.epoch != snap.epoch || !now.elastic() {
-			return false
-		}
-		var state struct{ Phase, Backend string }
-		_, stopErr := os.Stat(filepath.Join(now.run, "stop"))
-		return errors.Is(stopErr, os.ErrNotExist) && readJSON(filepath.Join(now.run, "status.json"), &state) == nil &&
-			state.Phase == "ready" && (state.Backend == "strata" || state.Backend == "")
+		return s.stillCurrent(*snap) && snap.elastic()
 	}
 	if !current() {
 		job.Cleanup = "failed standby: managed model changed"
@@ -153,7 +177,7 @@ func (s *imageSupervisor) beforeImage(ctx context.Context, job *imageJob, snap *
 }
 
 func (snap imageSnapshot) elastic() bool {
-	if !snap.live || !snap.resolved || snap.record.Engine != "strata" || snap.record.Version != "0.1.74" || snap.record.Run != filepath.Base(snap.run) {
+	if !snap.live || !snap.resolved || snap.record.Engine != "strata" || snap.record.Run != filepath.Base(snap.run) {
 		return false
 	}
 	var config struct {
@@ -164,7 +188,7 @@ func (snap imageSnapshot) elastic() bool {
 		return false
 	}
 	for i, v := range config.Args {
-		if v == "--kv-resident" && i+1 < len(config.Args) && config.Args[i+1] == "32768" {
+		if v == "--kv-resident=32768" || v == "--kv-resident" && i+1 < len(config.Args) && config.Args[i+1] == "32768" {
 			return true
 		}
 	}
@@ -375,8 +399,12 @@ func (s *imageSupervisor) schedule() {
 	s.claimAndRun(jobs)
 }
 
-// Called with both leases held. Only release the request lease while the
-// reduced text engine is safe to serve. Comfy teardown finishes before reset.
+// Explicit coexistence still needs the Comfy floor. Auto keeps a 256 MiB margin.
+func directRoom(mode string, free int) bool {
+	return mode == sharedMode && free >= 8192 || (mode == autoMode || mode == "") && free >= 8448
+}
+
+// A shared request lease can only run directly; transitions need the writer.
 func (s *imageSupervisor) dispatch(cfg imageConfig, job *imageJob, canceled func() bool, run func(*imageSnapshot) error) error {
 	snap := s.snapshotActive()
 	if snap.invalid || snap.live && !snap.resolved {
@@ -395,6 +423,34 @@ func (s *imageSupervisor) dispatch(cfg imageConfig, job *imageJob, canceled func
 		return err
 	}
 	shared := cfg.portable && snap.elastic() && job.Mode != soleMode
+	if job.sharedLease && (!cfg.portable || shared || !snap.shareable() || job.Mode == soleMode) {
+		return errYieldSlot
+	}
+	if cfg.portable && !shared && job.Mode != soleMode && snap.shareable() {
+		if !s.stillCurrent(snap) || !s.ramOK() {
+			return errors.New("managed model changed or insufficient RAM")
+		}
+		if directRoom(job.Mode, s.free()) {
+			if err := interruption(); err != nil {
+				return err
+			}
+			job.Strategy = sharedMode
+			if job.sharedLease {
+				return run(&snap)
+			}
+			slots.requests.Unlock()
+			err := run(&snap)
+			// A text stream may be waiting for this image. No resize to undo.
+			s.resetDeferred = !slots.requests.TryLock()
+			return err
+		}
+		if job.Mode == sharedMode {
+			return errors.New("insufficient free VRAM for coexistence")
+		}
+		if job.sharedLease {
+			return errYieldSlot
+		}
+	}
 	reset := func() error {
 		if slots.waiting.Load() != 0 {
 			return nil
@@ -455,7 +511,7 @@ func (s *imageSupervisor) dispatch(cfg imageConfig, job *imageJob, canceled func
 		}
 	}
 	if snap.live && job.Mode == sharedMode {
-		return errors.New("当前模型不支持共存，请使用弹性 Strata 0.1.74")
+		return errors.New("当前模型或绘图配置不支持共存")
 	}
 	if reason := interruption(); reason != nil {
 		return reason

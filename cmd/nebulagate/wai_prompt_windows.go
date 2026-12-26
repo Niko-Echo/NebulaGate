@@ -193,6 +193,58 @@ func reconcileWAITags(prompt, negative string) (string, string) {
 	return prompt, negative
 }
 
+const (
+	waiQualityPrefix = "masterpiece, best quality, amazing quality, absurdres"
+	waiBaseNegative  = "worst quality, bad quality, bad anatomy, bad hands, extra digits, fewer digits, sketch, blurry, watermark, text"
+)
+
+// Run after presets, views and regions. Regional positives also constrain the
+// shared negative, but must never leak into another region's conditioning.
+func waiQualityDefaults(prompt, negative string, regions []imageRegion) (string, string) {
+	if strings.TrimSpace(prompt) == "" || splitWAITags(negative) == nil {
+		return prompt, negative
+	}
+	positive := prompt
+	for _, r := range regions {
+		positive += ", " + r.Prompt
+	}
+	tags := splitWAITags(positive)
+	if tags == nil {
+		return prompt, negative
+	}
+	quality := false
+	for _, tag := range tags {
+		// Unresolved NOT means reconciliation deliberately kept legacy input.
+		if strings.HasPrefix(tag, "NOT ") {
+			return prompt, negative
+		}
+		key := waiTagKey(tag)
+		if key == "masterpiece" || key == "absurdres" || key == "highres" || key == "lowres" || strings.HasSuffix(key, " quality") {
+			quality = true
+		}
+	}
+	if !quality {
+		prefix := filterWAIPreset(waiQualityPrefix, negative)
+		if prefix != "" && utf8.RuneCountInString(prompt)+len(prefix)+2 <= imageMaxPrompt {
+			prompt = prefix + ", " + prompt
+		}
+	}
+	block := positive + ", " + negative
+	if explicitSketch.MatchString(waiStyleSeparator.Replace(strings.ToLower(positive))) {
+		block += ", sketch"
+	}
+	if extra := filterWAIPreset(waiBaseNegative, block); extra != "" {
+		next := extra
+		if negative != "" {
+			next = negative + ", " + extra
+		}
+		if utf8.RuneCountInString(next) <= imageMaxNegative {
+			negative = next
+		}
+	}
+	return prompt, negative
+}
+
 // A review can emphasize existing tags only. It cannot replace the subject,
 // add arbitrary wording, remove the requested views, or change negatives.
 func focusWAITags(prompt string, focus []string) string {

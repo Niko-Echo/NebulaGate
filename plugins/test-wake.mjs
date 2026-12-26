@@ -97,23 +97,114 @@ console.log("Paseo tracker + OpenCode GUI mock PASS")
  data={state:'other'};poll();await flush();assert.equal(root.style.display,'none')
  cleanup()
 }
-// Run the compiled Paseo footer hook with fake React refs and timers.
+// Run both plugin entrypoints with an in-memory host, local wire and fake clock.
 {
- const src=fs.readFileSync(new URL('./paseo-wake-progress/index.client.tsx',import.meta.url),'utf8')
- const hook=src.slice(src.indexOf('const lastWakingPercent'),src.indexOf('function useLiveAgentWakeState')) + '\n' + src.slice(src.indexOf('function useAnimatedPercent'),src.indexOf('function ColdWakeBar('))
- let refs=[],i=0,now=0,val,frame,cleanup
- const host={useRef:v=>refs[i++]??={current:v},useState:()=>[val,v=>val=v],useEffect:f=>{cleanup?.();cleanup=f()},
- Date:{now:()=>now},setInterval:f=>frame=f,clearInterval:()=>frame=null}
- vm.runInNewContext(ts.transpileModule(hook,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,host)
- function event(phase,percent,seq){i=0;const ev={agentId:'a',phase,percent,seq};host.noteWakeEvent(ev);host.useAnimatedPercent(ev)}
- event('waking',65,1);now=700;frame();assert(val>0&&val<65)
- const mid=val;event('waking',10,2);now+=100;frame();assert(val>=mid)
- const beforeSwap=val;refs=[] // The assistant bar mounts after the footer.
- event('ready_flash',100,3);assert.equal(val,beforeSwap);now+=175;frame();assert(val>mid&&val<100)
- now+=175;frame();assert.equal(val,100)
- event('hidden',0,4);refs=[]
- event('waking',12,1);assert.equal(val,0)
- event('failed',0,2);assert.equal(frame,null)
+ let now=0, probes=0, subscriptions=0
+ const timers=new Map(), hooks={}, rows=[], replies=[], wire=new Map(), cleanup=[]
+ const clock={Date:{now:()=>now},setTimeout(fn,ms){timers.set(fn,now+ms);return fn},
+   clearTimeout(fn){timers.delete(fn)},queueMicrotask,AbortController}
+ const flush=()=>new Promise(resolve=>setImmediate(resolve))
+ async function advance(ms){
+   const end=now+ms
+   while(true){
+     const next=[...timers].sort((a,b)=>a[1]-b[1])[0]
+     if(!next || next[1]>end)break
+     now=next[1];timers.delete(next[0]);next[0]();await flush()
+   }
+   now=end
+ }
+ function load(file,imports={}){
+   const src=fs.readFileSync(new URL('./paseo-wake-progress/'+file,import.meta.url),'utf8')
+   const exports={}
+   const js=ts.transpileModule(src,{fileName:file,compilerOptions:{
+     module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText
+   vm.runInNewContext(js,{...clock,exports,require:key=>imports[key]??{}})
+   return exports
+ }
+ let handle, anchor, footer, serial=0
+ const paseo={agents:{ref:id=>({refresh:async()=>({agent:{provider:'opencode',model:'launcher/test'}}),
+   timeline:id==='legacy'?undefined:{append:async item=>{rows.push({id,item})}}})}}
+ const server=load('index.server.ts',{
+   'node:crypto':{randomUUID:()=>String(++serial)},
+   './server/monitor.js':{createTrackerState,stepColdTracker,isAgentTargetingNebulaGate,
+     resolveHostCredentials:async()=>creds,fetchWakeStatus:async()=>{
+       probes++;return {ok:true,data:{state:replies.shift(),percent:68}}
+     }}
+ }).default({
+   registerSettings:()=>({subscribe:()=>()=>{}}),
+   addHook(key,fn){hooks[key]=fn;return ()=>{}},handle(_,fn){handle=fn}
+ })
+ const jsx=(type,props)=>typeof type==='function'?type(props):{type,props}
+ const client=load('index.client.tsx',{
+   './client/wake.js':load('client/wake.ts'),'./client/format.js':load('client/format.ts'),
+   zod:{z:{object:()=>({}),string:()=>({min(){}})}},
+   'react/jsx-runtime':{jsx,jsxs:jsx},
+   'react-native':{View:'View',Text:'Text',StyleSheet:{create:x=>x}},
+   react:{useMemo:f=>f(),useEffect(){},useState:n=>[n,()=>{}],
+     useSyncExternalStore(sub,read){const initial=read();cleanup.push(sub(()=>{}));return initial}}
+ }).default({
+   addSettingsScreen:()=>()=>{},addTimelineRenderer(x){anchor=x.Component;return ()=>{}},
+   addChatFooterItem(x){footer=x.Component;return ()=>{}},
+   subscribe(_,input,send,opts){
+     subscriptions++
+     const ctrl=new AbortController()
+     const off=handle(input,{signal:ctrl.signal,paseo,push:async ev=>send(ev)})
+     wire.set(input.agentId,{send,close:opts.onClosed})
+     return ()=>{ctrl.abort();off()}
+   }
+ })
+ const before=async (id,turnId,...states)=>{
+   replies.push(...states)
+   await hooks['agent.turn.before']({agent:{id,provider:'opencode'},turnId},{paseo});await flush()
+ }
+ const after=(id,turnId,kind='completed')=>hooks['agent.turn.after']({agent:{id},turnId,outcome:{kind}})
+ const render=({id,item})=>anchor({agentId:id,item,layout:{compact:true},theme:{colors:{}}})
+ const percent=row=>parseFloat(render(row).props.children[1].props.children.props.style[1].width)
+ const visible=id=>rows.filter(r=>r.id===id&&r.item.type==='plugin'&&render(r)).length
+ for(const agentId of ['a','a','b'])assert.equal(footer({agentId}),null)
+ assert.equal(subscriptions,2)
+ await before('a','hot','ready');assert.equal(rows.length,0)
+ await after('a','hot')
+ await before('a','short','waking','ready')
+ const first=rows[0]
+ assert.equal(visible('a'),1)
+ await advance(700)
+ const mid=percent(first);assert(mid>0&&mid<68)
+ // Native complete arrives before ready; never transformed or held.
+ rows.push({id:'a',item:{type:'assistant_message',data:{},text:'OK'}})
+ await after('a','short');assert.equal(visible('a'),1)
+ await advance(800);assert(percent(first)>mid&&percent(first)<100)
+ await advance(350);assert.equal(percent(first),100)
+ let replay
+ const detach=handle({agentId:'a'},{paseo,signal:new AbortController().signal,push:async ev=>{replay=ev}})
+ assert.equal(replay.ageMs,350);assert.equal(replay.round,first.item.data.round)
+ detach()
+ await advance(1000);assert.equal(percent(first),100)
+ await advance(100);assert.equal(render(first).props.style[1].opacity,0.5)
+ await advance(100);assert.equal(visible('a'),0)
+ await before('a','next','waking')
+ await before('b','parallel','waking','ready','ready')
+ assert.equal(visible('a'),1);assert.equal(visible('b'),1);assert.equal(render(first),null)
+ await advance(1500)
+ const latest=rows.at(-1)
+ await advance(175);const value=percent(latest);assert(value>68&&value<100)
+ // Ready before first streaming text: remount samples the same animation.
+ rows.push({id:'b',item:{type:'assistant_message',text:'```js\n1\n```'}})
+ assert.equal(rows.at(-2),latest)
+ assert.equal(percent(latest),value)
+ await after('a','short','failed');assert.equal(visible('a'),1)
+ await after('a','next','canceled');assert.equal(visible('a'),0);assert.equal(visible('b'),1)
+ wire.get('b').close();assert.equal(visible('b'),0)
+ wire.get('b').send({agentId:'b',round:latest.item.data.round,seq:900,phase:'waking',percent:50})
+ assert.equal(visible('b'),0)
+ await before('a','error','waking');await after('a','error','failed')
+ assert.equal(visible('a'),0);assert.equal(probes,8)
+ await before('legacy','old','waking','ready')
+ await advance(1500);assert.equal(visible('legacy'),0)
+ await after('legacy','old')
+ assert.equal(probes,10)
+ cleanup.forEach(off=>off());client();server();await flush()
+ assert.equal(timers.size,0)
 }
-console.log("Mac GUI and Paseo motion PASS")
+console.log("Mac GUI + Paseo native anchor, wire, turns and motion PASS")
 

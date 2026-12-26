@@ -1,11 +1,12 @@
 {
   "schema": 1,
   "workflow": {
-    "1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"waiIllustriousSDXL_v170.safetensors"}},
-    "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":""}},
-    "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":""}},
+    "1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":""}},
+    "clipLast":{"class_type":"CLIPSetLastLayer","inputs":{"clip":["1",1],"stop_at_clip_layer":-2}},
+    "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["clipLast",0],"text":""}},
+    "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["clipLast",0],"text":""}},
     "4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},
-    "5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":1234,"steps":25,"cfg":5.5,"sampler_name":"euler_ancestral","scheduler":"normal","denoise":1}},
+    "5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":1234,"steps":28,"cfg":5.5,"sampler_name":"euler_ancestral","scheduler":"karras","denoise":1}},
     "6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},
     "7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"wai-v17-elastic"}}
   },

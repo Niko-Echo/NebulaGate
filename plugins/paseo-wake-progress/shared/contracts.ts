@@ -17,6 +17,8 @@ export type WakePhase = z.infer<typeof WakePhaseSchema>;
 
 export const WakeProgressEventSchema = z.object({
   agentId: z.string().min(1),
+  round: z.string().optional(),
+  ageMs: z.number().nonnegative().optional(),
   phase: WakePhaseSchema,
   percent: z.number().int().min(0).max(100),
   stage: z.string().max(64),

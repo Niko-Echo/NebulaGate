@@ -39,6 +39,7 @@ func imageJobActivity(jobs []imageSummary, err error) *imageCardActivity {
 
 type portableImageAssets struct {
 	weights, engine bool
+	problem         string
 }
 
 func checkPortableImageAssets() portableImageAssets {
@@ -49,13 +50,23 @@ func checkPortableImageAssets() portableImageAssets {
 	}
 }
 
+func (c homeChoices) imageName() string {
+	if c.Checkpoint == "" {
+		return "WAI v17"
+	}
+	return strings.TrimSuffix(filepath.Base(c.Checkpoint), filepath.Ext(c.Checkpoint))
+}
+
 func homeImageStatus(c homeChoices, assets portableImageAssets, activity *imageCardActivity) serviceStatus {
-	idle := serviceStatus{Model: "WAI v17"}
+	modelName := c.imageName()
+	idle := serviceStatus{Model: modelName}
 	switch {
 	case !c.WAI:
 		idle = serviceStatus{Phase: "unselected", Model: "未选择图片模型"}
+	case assets.problem != "":
+		idle = serviceStatus{Phase: "missing", Model: assets.problem}
 	case !assets.weights:
-		idle = serviceStatus{Phase: "missing", Model: "WAI v17 权重缺失"}
+		idle = serviceStatus{Phase: "missing", Model: modelName + " 权重缺失"}
 	case !c.Portable:
 		idle = serviceStatus{Phase: "unselected", Model: "未选择图片引擎"}
 	case !assets.engine:
@@ -69,7 +80,7 @@ func homeImageStatus(c homeChoices, assets portableImageAssets, activity *imageC
 	}
 	name := "ComfyUI"
 	if activity.portable {
-		name = "WAI v17"
+		name = modelName
 	}
 	return serviceStatus{Phase: activity.phase, Model: name}
 }
@@ -105,13 +116,14 @@ func (a *application) renderImageStatus() {
 		activity = a.imageWorker.activity.Load()
 	}
 	status := homeImageStatus(a.choices, a.imageAssets, activity)
-	if strings.HasPrefix(status.Model, "WAI v17") {
+	name := a.choices.imageName()
+	if status.Model == name || status.Model == name+" 权重缺失" {
 		if activity != nil && status.Phase != "missing" && status.Phase != "unselected" {
 			status.Model = "ComfyUI 便携"
 		} else {
 			for _, m := range a.library.Models {
 				if m.Engine == portableEngine && strings.EqualFold(m.Source, a.choices.imagePath()) {
-					status.Model = a.library.display(m) + strings.TrimPrefix(status.Model, "WAI v17")
+					status.Model = a.library.display(m) + strings.TrimPrefix(status.Model, name)
 					break
 				}
 			}

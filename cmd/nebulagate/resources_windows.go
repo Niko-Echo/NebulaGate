@@ -28,6 +28,7 @@ type resourceSample struct {
 	gpuName, weight                              string
 	temperature, power, clock, fan               reading
 	cpuTemperature, cpuPower                     reading
+	cpuSource                                    string
 	cpu, ram, gpu, vram, read, write, live, mean reading
 	diskIO                                       diskMetrics
 	ramTotal, vramTotal                          uint64
@@ -36,7 +37,7 @@ type resourceSample struct {
 }
 
 type resourceSampler struct {
-	energy   energyMeter
+	sensors  cpuSampler
 	hostTime time.Time
 	host     cpuTicks
 	disk     diskSample

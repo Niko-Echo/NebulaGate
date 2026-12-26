@@ -118,6 +118,7 @@ func (a *application) pollResources() {
 	now := time.Now()
 	c := a.monitor.config()
 	overlayActive := c.Overlay && !(c.HideHUDInGame && a.monitor.game.Load().busy(now))
+	a.sampler.sensors.request(now, (shown && a.page == performancePage) || (overlayActive && c.Detail >= 3))
 	host, tokens := a.resourceView.due(now, !shown && !(overlayActive && c.Detail >= 3))
 	if !host && !tokens {
 		return
@@ -142,19 +143,12 @@ func (a *application) pollResources() {
 	}
 	imageSelected := host && shown && a.choices.WAI && a.page == homePage && !(imageBusy && a.imageAssets.weights && a.imageAssets.engine)
 	choice := a.choices
-	performanceVisible := shown && a.page == performancePage
 	go func() {
 		var assets portableImageAssets
 		if imageSelected {
 			assets = choice.assets()
 		}
 		sample := a.sampler.sampleParts(a.backend, selected, host, tokens)
-		if host && performanceVisible {
-			sample.cpuTemperature, sample.cpuPower = sampleCPUSensors()
-			if !sample.cpuPower.valid {
-				sample.cpuPower = a.sampler.energy.power(time.Now())
-			}
-		}
 		a.queue(func() {
 			a.sampling = false
 			current, _ := a.homeModel()
@@ -163,6 +157,9 @@ func (a *application) pollResources() {
 				a.renderImageStatus()
 			}
 			if current == selected && !a.closing {
+				if host {
+					a.sampler.sensors.apply(&sample, time.Now())
+				}
 				a.acceptResources(sample, now, host, tokens)
 			}
 		})

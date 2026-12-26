@@ -30,7 +30,7 @@
 <td width="50%" valign="top">
 
 **🎨 按需绘图，显存协同**<br>
-<sub>接入本机 ComfyUI（WAI SDXL）。自动 / 共存 / 独占三种模式，支持区域控制、参考图 IP-Adapter、审图纠错、三视图与局部重绘。</sub>
+<sub>接入本机 ComfyUI，自动识别 SDXL/WAI 整合包与 Anima 拆分模型。支持自动 / 共存 / 独占三种模式、区域控制、参考图 IP-Adapter、ControlNet Canny、审图纠错与局部重绘。</sub>
 
 </td>
 </tr>

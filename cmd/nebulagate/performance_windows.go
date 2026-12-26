@@ -245,7 +245,7 @@ func (a *application) buildPerformance() {
 	label(cpuInfo, fmt.Sprintf("%d 逻辑处理器   %s", runtime.NumCPU(), cpu), 186, 392, 541, a.small)
 	label(gpuInfo, "", 186, 412, 541, a.small)
 	label(weightInfo, "", 186, 432, 541, a.small)
-	label(471, "点曲线查看时间和数值 · 30分钟显示每5秒峰值 · 盘速亮点表示 >300 MB/s", 186, 452, 541, a.small)
+	label(471, performanceHint, 186, 452, 541, a.small)
 	label(gameInfo, "", 186, 472, 541, a.small)
 
 	page = stripPage
@@ -418,6 +418,9 @@ func (a *application) showHardwareInfo(on bool) {
 		a.text(hardwareToggle, "硬件")
 	}
 }
+
+const performanceHint = "点曲线查看时间和数值 · 30分钟显示每5秒峰值 · 盘速亮点表示 >300 MB/s"
+
 func (a *application) renderPerformance(s resourceSample) {
 	if a.controls[detailGraph].handle == 0 {
 		return
@@ -429,12 +432,7 @@ func (a *application) renderPerformance(s resourceSample) {
 		}
 		switch i {
 		case 0:
-			if s.cpuTemperature.valid {
-				v += "(" + decimal(s.cpuTemperature, "°C") + ")"
-			}
-			if s.cpuPower.valid {
-				v += " " + decimal(s.cpuPower, "W")
-			}
+			v = cpuText(s, false)
 		case 1, 3:
 			h := a.resourceView.history[i]
 			if fraction := h.values[(h.next+historyLength-1)%historyLength]; fraction.valid {
@@ -471,6 +469,13 @@ func (a *application) renderPerformance(s resourceSample) {
 	if !a.hardwareInfoVisible {
 		return
 	}
+	hint := performanceHint
+	if !s.cpuTemperature.valid || !s.cpuPower.valid {
+		hint = "CPU --：无有效封装数据，可选 HWiNFO 共享内存或 LHM 本机 8085"
+	} else if s.cpuSource != "" {
+		hint = "CPU：" + s.cpuSource + " · 点曲线查看时间和数值 · 盘速亮点 >300 MB/s"
+	}
+	a.textIfChanged(471, hint)
 	if s.gpuName == "" {
 		s.gpuName = "GPU 0"
 	}

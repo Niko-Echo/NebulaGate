@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -194,10 +196,68 @@ func modelsRoot() string {
 }
 
 func waiPath() string { return filepath.Join(modelsRoot(), "WAI-illustrious-SDXL-v17", waiFile) }
+
+var portableLookup struct {
+	sync.Mutex
+	models, root, python string
+	until                time.Time
+}
+
+func portableDirs(dir string) []string {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	entries, _ := f.ReadDir(128)
+	var dirs []string
+	for _, ent := range entries {
+		if ent.IsDir() && ent.Type()&os.ModeSymlink == 0 {
+			dirs = append(dirs, filepath.Join(dir, ent.Name()))
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
+}
+
+func portablePaths(models string) (string, string) {
+	base := filepath.Join(models, "ComfyUI_windows_portable")
+	root, python := filepath.Join(base, "ComfyUI"), filepath.Join(base, "python_embeded", "python.exe")
+	valid := func(dir string) bool {
+		return regular(filepath.Join(dir, "main.py")) && regular(filepath.Join(dir, "comfy", "cli_args.py"))
+	}
+	if regular(python) && valid(root) {
+		return root, python
+	}
+	c := &portableLookup
+	c.Lock()
+	defer c.Unlock()
+	if models == c.models && time.Now().Before(c.until) {
+		return c.root, c.python
+	}
+	// Only inspect children of a parent with a portable interpreter.
+	parents := append([]string{base, models}, portableDirs(models)...)
+	for _, parent := range parents {
+		for _, folder := range []string{"python_embeded", "python_embedded"} {
+			py := filepath.Join(parent, folder, "python.exe")
+			if !regular(py) {
+				continue
+			}
+			for _, dir := range append([]string{filepath.Join(parent, "ComfyUI"), parent}, portableDirs(parent)...) {
+				if valid(dir) {
+					c.models, c.root, c.python, c.until = models, dir, py, time.Now().Add(10*time.Second)
+					return dir, py
+				}
+			}
+		}
+	}
+	c.models, c.root, c.python, c.until = models, root, python, time.Now().Add(3*time.Second)
+	return root, python
+}
+
 func portableConfig() imageConfig {
 	models := modelsRoot()
-	base := filepath.Join(models, "ComfyUI_windows_portable")
-	root := filepath.Join(base, "ComfyUI")
-	return imageConfig{Schema: 1, Python: filepath.Join(base, "python_embeded", "python.exe"), Root: root,
+	root, python := portablePaths(models)
+	return imageConfig{Schema: 1, Python: python, Root: root,
 		Workflows: root, Output: filepath.Join(models, "NativeLauncherPreview", "output"), ReadyTimeout: 100, JobTimeout: 300, portable: true}
 }

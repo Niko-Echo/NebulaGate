@@ -119,7 +119,7 @@ func testImageProtocol(t *testing.T, proxy func(int) http.Handler) {
 		!strings.Contains(rpc("{").body, "-32700") || !strings.Contains(rpc(strings.Replace(call, "generate_image", "other", 1)).body, "-32602") {
 		t.Fatal("rpc dispatch")
 	}
-	for _, extra := range []string{`"workflow":"other"`, `"path":"x"`, `"seed":-2`, `"width":1536`, `"prompt":"dup"`} {
+	for _, extra := range []string{`"workflow":"other"`, `"path":"x"`, `"seed":-2`, `"width":2056`, `"prompt":"dup"`} {
 		res := rpc(strings.Replace(call, `"lake"`, `"lake",`+extra, 1))
 		if !strings.Contains(res.body, `"isError":true`) && !strings.Contains(res.body, "-32600") {
 			t.Fatal("bad arguments accepted")
@@ -312,6 +312,9 @@ data: [DONE]
 			return
 		}
 		if m == 10 {
+			if !bytes.Contains(raw, []byte(`"model":"other-vision"`)) {
+				t.Error("manual review did not use the ready model")
+			}
 			want := echo
 			if bytes.Contains(raw, []byte("attached reference")) {
 				want = upload
@@ -366,6 +369,9 @@ data: [DONE]
 			return
 		}
 		if m == 11 {
+			if !bytes.Contains(raw, []byte(`"model":"switched-vision"`)) {
+				t.Error("automatic review did not follow the ready model")
+			}
 			if bytes.Contains(raw, []byte("Independent whole-frame inventory")) {
 				fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"counts\":[],\"color\":{\"verdict\":\"match\",\"evidence\":\"black hair and red coat\"}}"}}]}`)
 				return
@@ -502,11 +508,11 @@ data: [DONE]
 	}
 	mode.Store(7)
 	fixtureFile(t, state, "api.key", backendKey)
-	fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","model":%q,"port":%d}`, miaomiaoTextModel, up.Listener.Addr().(*net.TCPAddr).Port))
+	fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","model":"other-text","port":%d}`, up.Listener.Addr().(*net.TCPAddr).Port))
 	if res := post(chat, history, key, "", false); res.code != 200 || res.body != stream {
-		t.Fatal("Miaomiao chat did not receive the unchanged upstream stream after image echo rewrite")
+		t.Fatal("text chat did not receive the unchanged upstream stream after image echo rewrite")
 	}
-	fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","model":%q,"vision":true,"port":%d}`, miaomiaoTextModel, up.Listener.Addr().(*net.TCPAddr).Port))
+	fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","backend":"basalt","model":"other-vision","vision":true,"port":%d}`, up.Listener.Addr().(*net.TCPAddr).Port))
 	vision := fmt.Sprintf(`{"model":"alias","stream":true,"tools":[{"type":"function","function":{"name":"wai_local_analyze_reference"}}],"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":%q}},{"type":"text","text":"Describe"}]}]}`, echo)
 	for _, invalid := range []string{"file:///C:/fixture.png", "http://localhost/fixture.png", "data:image/png;base64,invalid"} {
 		if res := post(chat, strings.Replace(vision, echo, invalid, 1), key, "", false); res.code != 400 {
@@ -560,7 +566,7 @@ data: [DONE]
 		{"failed redraw", mismatch, "", "重画失败", 1, 2, 3, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","model":%q,"vision":%t,"port":%d}`, miaomiaoTextModel, !tc.noVision, up.Listener.Addr().(*net.TCPAddr).Port))
+			fixtureFile(t, run, "status.json", fmt.Sprintf(`{"phase":"ready","model":"switched-vision","vision":%t,"port":%d}`, !tc.noVision, up.Listener.Addr().(*net.TCPAddr).Port))
 			reviewCalls.Store(0)
 			firstReview.Store(tc.first)
 			secondReview.Store(tc.second)
@@ -613,7 +619,7 @@ data: [DONE]
 						t.Errorf("lost positive tag %q in %q", tag, j.Prompt)
 					}
 				}
-				if err != nil || j.Negative != "bad hands, white hair" || j.Seed != 12 || strings.Contains(j.Prompt, "NOT") ||
+				if err != nil || j.Negative != "bad hands, white hair, "+filterWAIPreset(waiBaseNegative, "bad hands") || j.Seed != 12 || strings.Contains(j.Prompt, "NOT") ||
 					strings.Contains(j.Prompt, "new costume") || strings.Contains(j.Prompt, "(side view:1.2)") != (tc.draws == 2 && i == 0) {
 					t.Fatalf("wrong job settings: %+v", j)
 				}

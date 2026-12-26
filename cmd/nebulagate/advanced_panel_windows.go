@@ -143,7 +143,7 @@ func (d *advancedPanel) syncBinding() {
 		note = "新任务生效 · 请求宽高和种子优先 · 便携引擎每次出图重新加载"
 	}
 	if !eligible {
-		note = "不支持：请选择 Miaomiao MTP（GPU 0）和 Strata 0.1.74；当前沿用外部配置"
+		note = "需 Strata 配置，GPU 编号非负，含 --mtp、--ple-gguf 且无外部草稿模型；当前沿用源配置"
 		if d.image {
 			note = "不支持：请选择 WAI v17 和 ComfyUI 便携；外部工作流自行管理参数"
 		}

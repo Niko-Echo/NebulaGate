@@ -38,7 +38,7 @@ func TestWAIRegionsValidationAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	plainGraph := applyImageFields(tpl, plainJob)
-	if len(plainGraph) != 7 || !linksToNodeZero(plainGraph["5"].Inputs["positive"], "2") {
+	if len(plainGraph) != len(tpl.Workflow) || !linksToNodeZero(plainGraph["5"].Inputs["positive"], "2") {
 		t.Fatalf("default no-region graph changed: %+v", plainGraph)
 	}
 
@@ -130,9 +130,8 @@ func TestWAIRegionsValidationAndIsolation(t *testing.T) {
 	}
 
 	graph := applyImageFields(tpl, job)
-	// 7 base nodes + 3 * (CLIPTextEncode + ConditioningSetAreaPercentage + ConditioningCombine) = 16 nodes.
-	if len(graph) != 16 {
-		t.Fatalf("graph node count = %d, want 16", len(graph))
+	if want := len(tpl.Workflow) + 3*len(job.Regions); len(graph) != want {
+		t.Fatalf("graph node count = %d, want %d", len(graph), want)
 	}
 	// Verify 3-column layout boxes (left 0..0.38, center 0.31..0.69, right 0.62..1.00) and final Combine wiring.
 	if !linksToNodeZero(graph["5"].Inputs["positive"], "28") {
@@ -149,6 +148,9 @@ func TestWAIRegionsValidationAndIsolation(t *testing.T) {
 	}
 	for _, w := range wantAreas {
 		enc, area, comb := graph[w.enc], graph[w.area], graph[w.comb]
+		if !linksToNodeZero(enc.Inputs["clip"], "clipLast") {
+			t.Fatalf("region %s bypassed CLIPSetLastLayer", w.enc)
+		}
 		if enc.ClassType != "CLIPTextEncode" || area.ClassType != "ConditioningSetAreaPercentage" || comb.ClassType != "ConditioningCombine" {
 			t.Fatalf("unexpected node classes: %s / %s / %s", enc.ClassType, area.ClassType, comb.ClassType)
 		}

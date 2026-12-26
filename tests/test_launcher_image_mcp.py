@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -19,6 +20,12 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l
 
 
 class BridgeTest(unittest.TestCase):
+    def test_gateway_port(self):
+        for raw, expected in (("1", 1), ("65535", 65535), ("08080", 8080), ("65536", 47834),
+                              ("0", 47834), ("+80", 47834), ("80\n", 47834), ("８０", 47834)):
+            with patch.dict(os.environ, NEBULAGATE_PORT=raw):
+                self.assertEqual(runpy.run_path(str(SCRIPT))["DEFAULT_URL"], f"http://127.0.0.1:{expected}/mcp")
+
     def test_file_bridge_status(self):
         # Optional read-only compatibility test. Execute the original forward()
         # against an in-memory HTTP response, never the installed client process.

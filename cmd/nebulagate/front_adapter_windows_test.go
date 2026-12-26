@@ -27,7 +27,7 @@ func TestThreeViewArguments(t *testing.T) {
 		}
 	}
 	for _, tc := range [][2]string{
-		{`"width":1536,"height":832`, "width * height"},
+		{`"width":2056,"height":832`, "width"},
 		{`"mode":"three_view","width":1544,"height":832`, "width"},
 		{`"mode":"three_view","width":1344,"height":769`, "height"},
 		{`"mode":"three_view","width":1024,"height":1280`, "width * height"},
@@ -148,7 +148,7 @@ func TestFrontAdapterWorkflow(t *testing.T) {
 		front := frontInput{png: squareFront(buf.Bytes()), view: view, tuning: req.guidance}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if !strings.Contains(applyFrontAdapter(ctx, comp, base, front, graph), "降级") || len(graph) != 7 {
+		if !strings.Contains(applyFrontAdapter(ctx, comp, base, front, graph), "降级") || len(graph) != len(tpl.Workflow) {
 			t.Fatal("cancellation changed graph")
 		}
 		why := applyFrontAdapter(t.Context(), comp, base, front, graph)
@@ -156,7 +156,7 @@ func TestFrontAdapterWorkflow(t *testing.T) {
 		if params["weight_type"] != "style transfer" || params["weight"] != map[int]float64{2: 0.5, 3: 0.4}[view] || params["start_at"] != 0.1 || params["end_at"] != 0.85 || !strings.HasPrefix(why, frontApplied) || !strings.Contains(why, "0.1–0.85") {
 			t.Fatal(why, params)
 		}
-		if len(graph) != 11 || graph["11"].ClassType != "IPAdapterAdvanced" || fmt.Sprint(graph["5"].Inputs["model"]) != "[11 0]" || fmt.Sprint(graph["11"].Inputs["image"]) != "[8 0]" || graph["5"].Inputs["seed"] != int64(23) {
+		if len(graph) != len(tpl.Workflow)+4 || graph["11"].ClassType != "IPAdapterAdvanced" || fmt.Sprint(graph["5"].Inputs["model"]) != "[11 0]" || fmt.Sprint(graph["11"].Inputs["image"]) != "[8 0]" || graph["5"].Inputs["seed"] != int64(23) {
 			t.Fatal(why, graph)
 		}
 		name := graph["8"].Inputs["image"].(string)

@@ -70,7 +70,7 @@ func gatewayPhases(local, remote string) gatewayStatus {
 	return gatewayStatus{Gateway: serviceStatus{Phase: local}, Remote: serviceStatus{Phase: remote}}
 }
 
-// The Python bridge owns the exclusive byte lock from bind through shutdown.
+// The desktop share owner or standalone CLI holds this lock through shutdown.
 // A JSON file left on disk after that lock is released is not live status.
 func (b backend) bridgeGatewayStatus(port string) gatewayStatus {
 	lockPath := filepath.Join(b.stateDir(), "gateway-"+port+".lock")
@@ -211,15 +211,22 @@ func (b backend) gatewayTarget() (port int, key string) {
 	return
 }
 
-func (b backend) gatewayChatTarget() (port int, key string, textOnlyMiaomiao, vision bool) {
+func (b backend) gatewayChatTarget() (port int, key string, textOnly, vision bool) {
+	port, key, name, vision := b.readyChatTarget()
+	return port, key, name != "" && !vision, vision
+}
+
+// Resolve identity and credentials under one lock, never from a client alias
+// or a previous run's last-ready record.
+func (b backend) readyChatTarget() (port int, key, name string, vision bool) {
 	lock, err := tryStateLock(filepath.Join(b.stateDir(), "control.lock"), false)
 	if err != nil || lock == nil {
-		return 0, "", false, false
+		return 0, "", "", false
 	}
 	defer lock.Close()
 	run, err := b.activeRun()
 	if err != nil || run == "" || !supervisorLive(run) {
-		return 0, "", false, false
+		return 0, "", "", false
 	}
 	var state struct {
 		Phase, Backend, Model string
@@ -228,27 +235,24 @@ func (b backend) gatewayChatTarget() (port int, key string, textOnlyMiaomiao, vi
 	}
 	if readJSON(filepath.Join(run, "status.json"), &state) != nil ||
 		state.Phase != "ready" || state.Port < 1 || state.Port > 65535 {
-		return 0, "", false, false
+		return 0, "", "", false
 	}
 	keyDir := b.stateDir()
 	switch state.Backend {
 	case "basalt":
 		keyDir = run
 	case "strata", "":
-		if strings.EqualFold(state.Model, miaomiaoTextModel) {
-			textOnlyMiaomiao, vision = !state.Vision, state.Vision
-		}
 	default:
-		return 0, "", false, false
+		return 0, "", "", false
 	}
 	key, err = readBearer(filepath.Join(keyDir, "api.key"))
 	if err != nil {
-		return 0, "", false, false
+		return 0, "", "", false
 	}
 	if _, err := os.Stat(filepath.Join(run, "stop")); !errors.Is(err, os.ErrNotExist) || !supervisorLive(run) {
-		return 0, "", false, false
+		return 0, "", "", false
 	}
-	return state.Port, key, textOnlyMiaomiao, vision
+	return state.Port, key, strings.TrimSpace(state.Model), state.Vision
 }
 
 type nativeGateway struct {
@@ -384,7 +388,7 @@ func (g *nativeGateway) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	release := sync.OnceFunc(slots.requests.RUnlock)
 	defer release()
-	upstreamPort, key, textOnlyMiaomiao, vision := g.gatewayChatTarget()
+	upstreamPort, key, textOnly, vision := g.gatewayChatTarget()
 	if upstreamPort == 0 || upstreamPort == g.port {
 		gatewayError(w, http.StatusServiceUnavailable, "No ready managed backend.")
 		return
@@ -393,7 +397,7 @@ func (g *nativeGateway) forward(w http.ResponseWriter, r *http.Request) {
 		if vision && !g.visionChat(w, r) {
 			return
 		}
-		if textOnlyMiaomiao && !g.rewriteImageEchoes(w, r) {
+		if textOnly && !g.rewriteImageEchoes(w, r) {
 			return
 		}
 		if g.imageChat(w, r, upstreamPort, key, release) {

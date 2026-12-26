@@ -40,8 +40,8 @@ func (g *nativeGateway) idleWAIVision(ctx context.Context, png []byte, instructi
 	if slots.waiting.Load() != 0 {
 		return "", "有手动操作等待，未审图"
 	}
-	port, key, _, vision := g.gatewayChatTarget()
-	if !vision || port == g.port {
+	port, key, name, vision := g.readyChatTarget()
+	if !vision || name == "" || port == g.port {
 		return "", "无已就绪的视觉后端，未审图"
 	}
 	if g.worker != nil && g.worker.gameBusy() {
@@ -49,7 +49,7 @@ func (g *nativeGateway) idleWAIVision(ctx context.Context, png []byte, instructi
 	}
 	ctx, cancel := context.WithTimeout(ctx, waiReviewTimeout)
 	defer cancel()
-	text, err := g.visionReview(ctx, port, key, png, instruction)
+	text, err := g.visionReview(ctx, port, key, name, png, instruction)
 	if err != nil {
 		return "", "视觉请求失败或超时"
 	}

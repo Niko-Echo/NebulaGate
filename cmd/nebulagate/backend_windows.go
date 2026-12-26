@@ -1,19 +1,18 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,7 +24,16 @@ var bridgeFiles embed.FS
 
 var provisionMu sync.Mutex
 
-const gatewayPort = "47834"
+var gatewayPort = resolveGatewayPort(os.Getenv("NEBULAGATE_PORT"))
+
+func resolveGatewayPort(raw string) string {
+	if len(raw) > 0 && len(raw) <= 5 && strings.Trim(raw, "0123456789") == "" {
+		if n, err := strconv.ParseUint(raw, 10, 16); err == nil && n != 0 {
+			return strconv.Itoa(int(n))
+		}
+	}
+	return "47834"
+}
 
 const legacyStrata = `E:\Strata`
 
@@ -37,6 +45,34 @@ func existingDir(path string) bool {
 type backend struct {
 	home, script, python, control, basaltPython, share string
 	operation                                          *modelOperation
+	edition                                            bool
+}
+
+func bridgePath(path string) bool {
+	return filepath.IsAbs(path) && !strings.Contains(strings.ToLower(filepath.Clean(path)), `\microsoft\windowsapps\`)
+}
+
+// Edition builds check the actual selected interpreter on first use, not at
+// UI startup. A failed check is retryable after repairing a private runtime.
+var checkedBridges sync.Map
+
+func bridgeRuntimeOK(path string) bool {
+	if !bridgePath(path) {
+		return false
+	}
+	if _, ok := checkedBridges.Load(path); ok {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-I", "-S", "-B", "-c",
+		`import sys,ctypes,ssl,msvcrt,sqlite3,http.server;sys.exit(sys.version_info[:2] != (3,12) or sys.maxsize < 2**32)`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if cmd.Run() != nil {
+		return false
+	}
+	checkedBridges.Store(path, true)
+	return true
 }
 
 func detectBackend(home, local, exeDir string) backend {
@@ -46,7 +82,8 @@ func detectBackend(home, local, exeDir string) backend {
 func detectBackendPaths(home, local, exeDir, legacy string) backend {
 	pack := filepath.Join(local, "Programs", "StrataBasaltLauncher")
 	b := backend{home: home, script: filepath.Join(home, "backend", "launcher.py"),
-		share: filepath.Join(exeDir, "preview-share.exe")}
+		edition: regular(filepath.Join(exeDir, "Windows-Editions.md")),
+		share:   filepath.Join(exeDir, "preview-share.exe")}
 	for _, root := range []string{os.Getenv("NATIVE_PREVIEW_STRATA_CONTROL"), filepath.Join(exeDir, "control"),
 		filepath.Join(legacy, "control"), filepath.Join(pack, "control")} {
 		if root != "" && filepath.IsAbs(root) && regular(filepath.Join(root, "serve", "server.py")) {
@@ -61,19 +98,19 @@ func detectBackendPaths(home, local, exeDir, legacy string) backend {
 		paths = []string{override}
 	}
 	for _, path := range paths {
-		if filepath.IsAbs(path) && regular(path) {
+		if bridgePath(path) && regular(path) {
 			b.python = path
 			break
 		}
 	}
 	if b.python == "" && os.Getenv("NATIVE_PREVIEW_PYTHON") == "" {
-		if path, err := exec.LookPath("python.exe"); err == nil && filepath.IsAbs(path) {
+		if path, err := exec.LookPath("python.exe"); err == nil && bridgePath(path) {
 			b.python = path
 		}
 	}
 	for _, path := range []string{os.Getenv("NATIVE_PREVIEW_BASALT_PYTHON"), portable, filepath.Join(pack, "python", "python.exe"),
 		filepath.Join(legacy, "Modles", "basalt-v0.7.0-windows-x64", ".venv", "Scripts", "python.exe"), b.python} {
-		if filepath.IsAbs(path) && regular(path) {
+		if bridgePath(path) && regular(path) {
 			b.basaltPython = path
 			break
 		}
@@ -105,7 +142,7 @@ func (b backend) bundledRuntime(engine, version string) (python, control string)
 	return python, control
 }
 
-// Status and stop use only the bridge's standard-library commands. They can use
+// Stop uses only the bridge's standard-library commands. It can use
 // an available interpreter even after reopening the UI with a detached model.
 func (b backend) activeBridge() backend {
 	if b.python == "" {
@@ -133,7 +170,7 @@ func (b backend) modelRuntime(engine installation) backend {
 		}
 		return b
 	}
-	if override := os.Getenv("NATIVE_PREVIEW_BASALT_PYTHON"); filepath.IsAbs(override) && regular(override) {
+	if override := os.Getenv("NATIVE_PREVIEW_BASALT_PYTHON"); bridgePath(override) && regular(override) {
 		b.basaltPython = override
 	} else if python != "" {
 		b.basaltPython = python
@@ -196,6 +233,9 @@ func (b backend) provision() error {
 }
 
 func (b backend) command(ctx context.Context, script string, args ...string) (*exec.Cmd, error) {
+	if b.edition && !bridgeRuntimeOK(b.python) {
+		return nil, errors.New("需要 Python 3.12 x64 标准库，请使用 Full 私有运行时或设置 NATIVE_PREVIEW_PYTHON")
+	}
 	if b.python == "" {
 		return nil, fmt.Errorf("未找到模型或远程共享所需的 Python；请准备配套运行环境或设置 NATIVE_PREVIEW_PYTHON")
 	}
@@ -222,16 +262,6 @@ func runCommand(cmd *exec.Cmd) ([]byte, error) {
 		}
 	}
 	return output, err
-}
-
-func (b backend) run(timeout time.Duration, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd, err := b.command(ctx, b.script, args...)
-	if err != nil {
-		return nil, err
-	}
-	return runCommand(cmd)
 }
 
 func (b backend) modelAction(action string, item model, engine installation) (string, error) {
@@ -310,7 +340,7 @@ func (b backend) modelActionWith(action string, item model, engine installation,
 		raw, _ := json.Marshal(v)
 		args = append(args, "--advanced", string(raw))
 	}
-	if (action == "start" || v != nil) && item.Engine == "strata" && item.Version == "0.1.74" {
+	if (action == "start" || v != nil) && supportedText(item) {
 		if c, e := readChoices(b.stateDir()); e == nil && c.WAI && c.Portable && c.Mode != soleMode {
 			args = append(args, "--elastic")
 		}
@@ -354,14 +384,13 @@ type gatewayStatus struct {
 }
 
 type gatewayChild struct {
-	local    *gatewayChild
-	native   *nativeGateway
-	cmd      *exec.Cmd
-	input    io.WriteCloser
-	done     chan struct{}
-	mu       sync.Mutex
-	waitErr  error
-	loginURL string
+	local     *gatewayChild
+	native    *nativeGateway
+	stopShare context.CancelFunc
+	done      chan struct{}
+	mu        sync.Mutex
+	waitErr   error
+	loginURL  string
 }
 
 var loginURL = regexp.MustCompile(`^https://login\.tailscale\.com/a/[A-Za-z0-9_-]+$`)
@@ -385,75 +414,7 @@ func (b backend) startGatewayMode(port string, share, reauth bool) (*gatewayChil
 	if !regular(b.share) {
 		return nil, fmt.Errorf("未找到同目录的 preview-share.exe")
 	}
-	b = b.activeBridge()
-	mode := "share-only"
-	if reauth {
-		mode = "share-reauth"
-	}
-	cmd, err := b.command(context.Background(), filepath.Join(filepath.Dir(b.script), "preview_bridge.py"), mode, port, b.share)
-	if err != nil {
-		return nil, errors.New("无法准备远程共享后台，请检查配套运行环境")
-	}
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, errors.New("无法建立远程共享控制通道")
-	}
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		input.Close()
-		return nil, errors.New("无法建立远程共享状态通道")
-	}
-	local, err := b.startNativeGateway(port)
-	if err != nil {
-		input.Close()
-		output.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		local.stop()
-		input.Close()
-		output.Close()
-		return nil, errors.New("无法启动远程共享后台")
-	}
-	child := &gatewayChild{cmd: cmd, input: input, local: local, done: make(chan struct{})}
-	go func() {
-		child.readPrivate(output)
-		err := cmd.Wait()
-		err = errors.Join(err, local.stop())
-		child.mu.Lock()
-		child.waitErr, child.loginURL = err, ""
-		child.mu.Unlock()
-		close(child.done)
-	}()
-	return child, nil
-}
-
-func (g *gatewayChild) readPrivate(out io.ReadCloser) {
-	defer out.Close()
-	scanner := bufio.NewScanner(out)
-	scanner.Buffer(make([]byte, 4096), 4096)
-	waiting := false
-	for scanner.Scan() {
-		var event map[string]string
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			break
-		}
-		phase, prompt := event["phase"], event["authorization"]
-		g.mu.Lock()
-		switch {
-		case phase == "awaiting_authorization" && len(event) == 1:
-			waiting = true
-		case waiting && len(event) == 1 && len(prompt) <= 2048 && loginURL.MatchString(prompt):
-			g.loginURL = prompt
-		default:
-			waiting, g.loginURL = false, ""
-		}
-		g.mu.Unlock()
-	}
-	g.mu.Lock()
-	g.loginURL = ""
-	g.mu.Unlock()
-	io.Copy(io.Discard, out)
+	return b.startManagedShare(port, reauth)
 }
 
 func (g *gatewayChild) authorization() string {
@@ -468,16 +429,12 @@ func (g *gatewayChild) stop() error {
 		<-g.done
 		return errors.Join(err, g.waitErr)
 	}
-	g.input.Close()
+	g.stopShare()
 	select {
 	case <-g.done:
 		return g.waitErr
 	case <-time.After(12 * time.Second):
-		if err := g.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
-		}
-		<-g.done
-		return fmt.Errorf("后台网关未及时退出，已停止")
+		return fmt.Errorf("后台网关尚未退出")
 	}
 }
 
@@ -489,10 +446,11 @@ func (b backend) modelStatus() (serviceStatus, error) {
 	if run == "" {
 		return serviceStatus{Phase: "stopped"}, nil
 	}
-	var model serviceStatus
-	if err := readJSON(filepath.Join(run, "status.json"), &model); err != nil {
+	var state modelRecord
+	if err := readJSON(filepath.Join(run, "status.json"), &state); err != nil {
 		return serviceStatus{}, err
 	}
+	model := state.serviceStatus
 	model.Run = filepath.Base(run)
 	if model.Phase == "failed" || model.Phase == "stopped" {
 		return model, nil
@@ -507,18 +465,7 @@ func (b backend) modelStatus() (serviceStatus, error) {
 		}
 		return model, nil
 	}
-	out, err := b.activeBridge().run(8*time.Second, "status", "--json")
-	if err != nil {
-		if regular(filepath.Join(run, "stop")) {
-			model.Phase = "stopping"
-		} else if model.Phase == "ready" {
-			model.Phase = "unhealthy"
-		}
-		return model, err
-	}
-	model = serviceStatus{}
-	err = json.Unmarshal(out, &model)
-	return model, err
+	return b.liveModelStatus(run, model, state)
 }
 
 func hasVersion(found []installation, r release) bool {

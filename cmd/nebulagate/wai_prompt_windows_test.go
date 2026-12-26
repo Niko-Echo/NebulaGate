@@ -4,9 +4,58 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestWAIWorkflowDefaults(t *testing.T) {
+	tpl, err := portableConfig().template(waiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := tpl.Workflow
+	last := g["clipLast"]
+	if last.ClassType != "CLIPSetLastLayer" || last.Inputs["stop_at_clip_layer"] != float64(-2) ||
+		!reflect.DeepEqual(last.Inputs["clip"], []any{"1", float64(1)}) ||
+		!linksToNodeZero(g["2"].Inputs["clip"], "clipLast") || !linksToNodeZero(g["3"].Inputs["clip"], "clipLast") {
+		t.Fatalf("broken CLIP chain: %+v", g)
+	}
+	k := g["5"].Inputs
+	if k["steps"] != float64(28) || k["scheduler"] != "karras" || k["cfg"] != 5.5 || k["sampler_name"] != "euler_ancestral" {
+		t.Fatalf("unexpected sampler: %+v", k)
+	}
+	v := presetValues(true, "")
+	if v.number("steps") != 28 || v["scheduler"] != k["scheduler"] {
+		t.Fatal("portable defaults override template", v)
+	}
+}
+
+func TestWAIQualityDefaults(t *testing.T) {
+	regions := []imageRegion{{Prompt: "sign, (text:1.2)"}}
+	p, n := reconcileWAITags("lake, NOT masterpiece, pencil sketch", "(best_quality:1.2), bad_hands")
+	p, n = waiQualityDefaults(p, n, regions)
+	if p != "amazing quality, absurdres, lake, pencil sketch" ||
+		n != "(best_quality:1.2), bad_hands, masterpiece, worst quality, bad quality, bad anatomy, extra digits, fewer digits, blurry, watermark" {
+		t.Fatalf("conflicting defaults: %q / %q", p, n)
+	}
+	if p2, n2 := waiQualityDefaults(p, n, regions); p2 != p || n2 != n {
+		t.Fatalf("defaults stacked: %q / %q", p2, n2)
+	}
+	for _, prompt := range []string{"(high_quality:1.1), lake", "MASTERPIECE, lake", "absurdres, lake"} {
+		if got, _ := waiQualityDefaults(prompt, "", nil); got != prompt {
+			t.Errorf("stacked quality: %q", got)
+		}
+	}
+	for _, tc := range [][2]string{
+		{"", ""}, {"lake, (unfinished", ""}, {"NOT masterpiece", ""}, {"lake", "(broken"},
+		{strings.Repeat("湖", imageMaxPrompt), strings.Repeat("雾", imageMaxNegative)},
+	} {
+		if p, n := waiQualityDefaults(tc[0], tc[1], nil); p != tc[0] || n != tc[1] {
+			t.Error("modified malformed or full input")
+		}
+	}
+}
 
 func TestWAIPromptConflicts(t *testing.T) {
 	for _, tc := range []struct{ prompt, negative, wantPrompt, wantNegative string }{
@@ -44,7 +93,7 @@ func TestWAIOnlyToolJobsNormalize(t *testing.T) {
 				t.Fatal(err)
 			}
 			if name == waiID && tool {
-				if job.Prompt != "lake" || job.Negative != "white hair" {
+				if job.Prompt != waiQualityPrefix+", lake" || job.Negative != "white hair, "+waiBaseNegative {
 					t.Fatal("WAI tool did not reconcile")
 				}
 			} else if job.Prompt != req.Prompt || job.Negative != req.Negative {
@@ -58,7 +107,7 @@ func TestWAIOnlyToolJobsNormalize(t *testing.T) {
 	cfg.advanced["negative"] = "lake, blur"
 	req.Workflow, req.waiTool, req.Negative = waiID, true, "bad hands"
 	job, err := validateImageRequest(cfg, req)
-	if err != nil || job.Prompt != "best quality, lake" || job.Negative != "blur, bad hands, white hair" {
+	if err != nil || job.Prompt != "best quality, lake" || job.Negative != "blur, bad hands, white hair, "+filterWAIPreset(waiBaseNegative, "bad hands") {
 		t.Fatalf("call tags should override only matching preset tags: %q / %q (%v)", job.Prompt, job.Negative, err)
 	}
 }
@@ -94,8 +143,8 @@ func TestWAIStyleSameSeed(t *testing.T) {
 	}
 	a, b := makeJob(""), makeJob(`,"style":"soft_muted"`)
 	if a.Seed != 123 || a.Seed != b.Seed || a.Width != b.Width || a.Height != b.Height || a.Checkpoint != b.Checkpoint ||
-		a.Negative != "glowing eyes" || a.Negative != b.Negative ||
-		a.Prompt != "solo, (green_hair:1.1), amber eyes, gold trim on cuffs, front view" ||
+		a.Negative != "glowing eyes, "+waiBaseNegative || a.Negative != b.Negative ||
+		a.Prompt != waiQualityPrefix+", solo, (green_hair:1.1), amber eyes, gold trim on cuffs, front view" ||
 		b.Prompt != a.Prompt+", fine lineart, soft shading, muted colors" {
 		t.Fatalf("unexpected A/B: %+v / %+v", a, b)
 	}

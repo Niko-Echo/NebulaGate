@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "workflow": {
+    "1":{"class_type":"UNETLoader","inputs":{"unet_name":"","weight_dtype":"default"}},
+    "clip":{"class_type":"CLIPLoader","inputs":{"clip_name":"","type":"qwen_image","device":"default"}},
+    "vae":{"class_type":"VAELoader","inputs":{"vae_name":""}},
+    "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["clip",0],"text":""}},
+    "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["clip",0],"text":""}},
+    "4":{"class_type":"EmptyLatentImage","inputs":{"width":832,"height":1216,"batch_size":1}},
+    "5":{"class_type":"KSampler","inputs":{"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0],"seed":1234,"steps":30,"cfg":4,"sampler_name":"euler","scheduler":"simple","denoise":1}},
+    "6":{"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["vae",0]}},
+    "7":{"class_type":"SaveImage","inputs":{"images":["6",0],"filename_prefix":"anima"}}
+  },
+  "fields": {
+    "positive":{"node":"2","input":"text"},
+    "negative":{"node":"3","input":"text"},
+    "width":{"node":"4","input":"width"},
+    "height":{"node":"4","input":"height"},
+    "seed":{"node":"5","input":"seed"}
+  }
+}

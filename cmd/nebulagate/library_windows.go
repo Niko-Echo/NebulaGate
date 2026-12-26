@@ -36,12 +36,20 @@ func (c homeChoices) assets() portableImageAssets {
 	assets := checkPortableImageAssets()
 	if c.Checkpoint != "" {
 		assets.weights = regular(c.Checkpoint)
+		if layout := locateImageModel(c.Checkpoint); assets.weights && layout.anima {
+			if _, _, err := layout.companions(); err != nil {
+				assets.weights, assets.problem = false, err.Error()
+			}
+		}
 	}
 	return assets
 }
 func (cfg imageConfig) weight() string { return (homeChoices{Checkpoint: cfg.checkpoint}).imagePath() }
 func (cfg imageConfig) workflowID() string {
 	if cfg.checkpoint != "" {
+		if locateImageModel(cfg.checkpoint).anima {
+			return animaID
+		}
 		return "local-sdxl"
 	}
 	return waiID
@@ -108,10 +116,10 @@ func (a *application) localRecord(path string) (model, error) {
 			Checkpoint string `json:"checkpoint"`
 			Workflow   string `json:"workflow"`
 		}
-		if readJSON(path, &spec) == nil && spec.Checkpoint != "" && spec.Workflow == "local-sdxl" {
+		if readJSON(path, &spec) == nil && spec.Checkpoint != "" && (spec.Workflow == "local-sdxl" || spec.Workflow == animaID) {
 			source := weightPath(filepath.Dir(path), spec.Checkpoint)
-			if !validCheckpoint(source) {
-				return model{}, fmt.Errorf("SDXL 检查点路径无效")
+			if !validCheckpoint(source) || spec.Workflow == animaID && !locateImageModel(source).anima {
+				return model{}, fmt.Errorf("绘图模型路径无效，请检查文件名及模型目录")
 			}
 			return imageModel(source), nil
 		}
@@ -123,7 +131,7 @@ func (a *application) localRecord(path string) (model, error) {
 	case ".gguf":
 		return model{Name: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Source: path, Engine: "gguf"}, nil
 	}
-	return model{}, fmt.Errorf("请选择模型 JSON、GGUF 或 SDXL 完整检查点")
+	return model{}, fmt.Errorf("请选择模型 JSON、GGUF、完整检查点或 Anima 扩散模型")
 }
 
 // Local preflight works even when the bound engine is not installed. The
@@ -226,6 +234,10 @@ func (a *application) imageRecord(m model, action string) {
 	a.imageAssets = a.choices.assets()
 	a.renderRows()
 	a.updateButtons()
+	if assets.problem != "" {
+		a.detail(assets.problem, true)
+		return
+	}
 	if !assets.weights || !assets.engine {
 		a.detail("缺少检查点、便携 Python 或 ComfyUI 入口", true)
 		return

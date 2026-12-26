@@ -61,8 +61,9 @@ func (g *nativeGateway) imageChat(w http.ResponseWriter, r *http.Request, port i
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		return false
 	}
+	description, schema := g.imageContract()
 	req["tools"], _ = json.Marshal([]any{map[string]any{"type": "function", "function": map[string]any{
-		"name": imageFunction, "description": imageDescription, "parameters": imageSchema,
+		"name": imageFunction, "description": description, "parameters": schema,
 	}}})
 	req["tool_choice"] = json.RawMessage(`"auto"`)
 	payload, _ := json.Marshal(req)

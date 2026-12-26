@@ -254,14 +254,14 @@ func testMonitorControls(t *testing.T, a *application, bounds func(uintptr) rect
 		}
 	}
 	a.renderResources(resourceSample{cpu: measured(0), gpuState: "无 NVIDIA"})
-	checkLabels([resourceRows]string{"CPU   0.0%", "内存   —", "GPU 0   —(—) —   无 NVIDIA",
+	checkLabels([resourceRows]string{"CPU   0.0%(--) --", "内存   —", "GPU 0   —(—) —   无 NVIDIA",
 		"显存   — 无 NVIDIA", "模型盘读   —", "模型盘写   —", "实时速度   --", "本轮均速   --"})
 	a.renderResources(resourceSample{cpu: measured(13.5), cpuTemperature: measured(48)})
-	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5%(48.0°C)" {
+	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5%(48.0°C) --" {
 		t.Fatalf("CPU temp-only label = %q", got)
 	}
 	a.renderResources(resourceSample{cpu: measured(13.5), cpuPower: measured(42)})
-	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5% 42.0W" {
+	if got := controlValue(a.controls[detailLabel].handle); got != "CPU   13.5%(--) 42.0W" {
 		t.Fatalf("CPU power-only label = %q", got)
 	}
 	testSpeedDisplays(t, a)

@@ -105,8 +105,11 @@ function extractOpenCodeProviderCreds(configObj: unknown): {
     const rawUrl = typeof options.baseURL === "string" ? options.baseURL : typeof rec.baseURL === "string" ? rec.baseURL : "";
     const validUrl = validateGatewayV1Url(rawUrl);
     if (!validUrl) continue;
-    // Prefer tailnet ts.net or loopback 47834/47833 NebulaGate ports.
-    if (!/^https:\/\/[a-z0-9.-]+\.ts\.net\/v1$/i.test(validUrl) && !/^http:\/\/(127\.0\.0\.1|localhost):47834\/v1$/.test(validUrl)) {
+    const rawPort = process.env.NEBULAGATE_PORT ?? "";
+    const port = /^[0-9]{1,5}$/.test(rawPort) && +rawPort >= 1 && +rawPort <= 65535 ? +rawPort : 47834;
+    const local = new URL(validUrl);
+    const isGateway = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/v1$/.test(validUrl) && Number(local.port || 80) === port;
+    if (!/^https:\/\/[a-z0-9.-]+\.ts\.net\/v1$/i.test(validUrl) && !isGateway) {
       continue;
     }
     if (chosenUrl && validUrl !== chosenUrl) continue;

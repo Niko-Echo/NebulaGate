@@ -1,5 +1,6 @@
 import type { PluginHookContext } from "@getpaseo/plugin/server"; type PaseoApi = PluginHookContext["paseo"];
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { wakePluginSettings, watchWakeProgress, type WakeProgressEvent } from "./shared/contracts.js";
 import {
   createTrackerState,
@@ -10,6 +11,11 @@ import {
 } from "./server/monitor.js";
 
 interface ActiveTurnEntry {
+  round: string;
+  sentAt: number;
+  anchored: boolean;
+  finished: boolean;
+  expiry?: ReturnType<typeof setTimeout>;
   running: boolean;
   turnId: string | null;
   provider: string | null;
@@ -31,12 +37,17 @@ export default function contribute(server: PluginServerContext) {
   });
 
   const turns = new Map<string, ActiveTurnEntry>();
+  let sequence = 0;
   const pollControllers = new Map<string, AbortController>();
 
   function getOrCreateEntry(agentId: string): ActiveTurnEntry {
     let entry = turns.get(agentId);
     if (!entry) {
       entry = {
+        round: randomUUID(),
+        sentAt: 0,
+        anchored: false,
+        finished: false,
         running: false,
         turnId: null,
         provider: null,
@@ -52,7 +63,17 @@ export default function contribute(server: PluginServerContext) {
   function broadcast(agentId: string, ev: WakeProgressEvent) {
     const entry = turns.get(agentId);
     if (!entry) return;
+    ev = { ...ev, round: entry.round, seq: ++sequence };
+    entry.sentAt = Date.now();
+    clearTimeout(entry.expiry);
     entry.lastEvent = ev.phase === "hidden" ? null : ev;
+    if (entry.lastEvent && ev.phase !== "waking") {
+      entry.expiry = setTimeout(() => {
+        if (entry.lastEvent !== ev) return;
+        entry.lastEvent = null;
+        if (!entry.running && !entry.subscribers.size) turns.delete(agentId);
+      }, ev.phase === "ready_flash" ? 1550 : 6500);
+    }
     for (const push of entry.subscribers) {
       push(ev);
     }
@@ -75,14 +96,14 @@ export default function contribute(server: PluginServerContext) {
         percent: 0,
         stage: "",
         elapsedSec: 0,
-        seq: Date.now() & 0x7fffffff,
+        seq: 0,
       });
     }
   }
 
   function maybeStartAgentPoll(agentId: string, paseoApi?: PaseoApi) {
     const entry = turns.get(agentId);
-    if (!enabled || !entry || !entry.running) {
+    if (!enabled || !entry || !entry.running || entry.finished) {
       return;
     }
     if (pollControllers.has(agentId)) {
@@ -102,6 +123,7 @@ export default function contribute(server: PluginServerContext) {
       if (paseoApi && (!entry.provider || !entry.model)) {
         try {
           const snap = (await paseoApi.agents.ref(agentId).refresh())?.agent;
+          if (ctrl.signal.aborted) return;
           if (snap) {
             entry.provider = snap.provider;
             entry.model = snap.model;
@@ -138,10 +160,23 @@ export default function contribute(server: PluginServerContext) {
         }
 
         const { event, stopPolling } = stepColdTracker(tracker, agentId, probe);
-        console.info("[wake]",probe.ok ? probe.data.state : probe.status, event?.phase ?? "-",event?.percent ?? "-",event?.elapsedSec ?? "-",current.subscribers.size);
         if (!current.running && event?.phase !== "ready_flash") {
           stopAgentPoll(agentId,true);
           break;
+        }
+        // One empty host row per cold turn. Never replace or buffer assistant messages.
+        if (event?.phase === "waking" && !entry.anchored && paseoApi) {
+          const round = entry.round;
+          entry.anchored = true;
+          try {
+            const timeline = paseoApi.agents.ref(agentId).timeline;
+            void timeline?.append?.({
+              type: "plugin", id: round, kind: "nebulagate-wake-anchor", version: 1,
+              data: { round },
+            }).catch(() => undefined);
+          } catch {
+            // Older hosts retain the pill and badge; never fall back below the text.
+          }
         }
         if (event) {
           broadcast(agentId, event);
@@ -157,7 +192,9 @@ export default function contribute(server: PluginServerContext) {
         });
       }
       if (pollControllers.get(agentId) === ctrl) {
+        entry.finished = true;
         pollControllers.delete(agentId);
+        if (entry.lastEvent?.phase === "waking") stopAgentPoll(agentId, true);
       }
     })();
   }
@@ -165,7 +202,10 @@ export default function contribute(server: PluginServerContext) {
   const offTurnBefore = server.addHook("agent.turn.before", async ({ agent, turnId }, { paseo }) => {
     if (agent.background) return;
     const entry = getOrCreateEntry(agent.id);
-    if (entry.lastEvent?.phase === "waking") stopAgentPoll(agent.id,true);
+    if (turnId && entry.running && entry.turnId === turnId) return;
+    if (entry.lastEvent) stopAgentPoll(agent.id,true);
+    entry.round = randomUUID();
+    entry.anchored = entry.finished = false;
     entry.running = true;
     entry.turnId = turnId;
     entry.provider = agent.provider;
@@ -175,23 +215,25 @@ export default function contribute(server: PluginServerContext) {
     maybeStartAgentPoll(agent.id, paseo);
   });
 
-  const offTurnAfter = server.addHook("agent.turn.after", async ({ agent, turnId }) => {
+  const offTurnAfter = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }) => {
     const entry = turns.get(agent.id);
-    if (entry?.turnId && entry.turnId !== turnId) return;
-    if (!entry) return;
+    if (!entry?.running || (entry.turnId && entry.turnId !== turnId)) return;
     entry.running = false;
-    entry.turnId = null;
+    if (outcome?.kind === "failed" || outcome?.kind === "canceled") {
+      stopAgentPoll(agent.id, true);
+      return;
+    }
     if (entry.lastEvent?.phase === "waking" && pollControllers.has(agent.id)) return;
-    stopAgentPoll(agent.id, entry.lastEvent?.phase !== "ready_flash");
+    if (entry.lastEvent?.phase !== "ready_flash") stopAgentPoll(agent.id, true);
   });
 
   const offCloseAfter = server.addHook("agent.close.after", async ({ agent }) => {
-    stopAgentPoll(agent.id, false);
+    stopAgentPoll(agent.id, true);
     turns.delete(agent.id);
   });
 
   const offArchiveAfter = server.addHook("agent.archive.after", async ({ agent }) => {
-    stopAgentPoll(agent.id, false);
+    stopAgentPoll(agent.id, true);
     turns.delete(agent.id);
   });
 
@@ -205,15 +247,16 @@ export default function contribute(server: PluginServerContext) {
       }
     };
     entry.subscribers.add(listener);
-    if (entry.running && entry.lastEvent) {
-      listener(entry.lastEvent);
+    if (entry.lastEvent) {
+      listener({ ...entry.lastEvent, ageMs: Math.max(0, Date.now() - entry.sentAt) });
     }
 
     // Check if the agent is already mid-turn when the iPhone/Mac tab mounts.
-    void (async () => {
+    const round = entry.round;
+    if (!entry.running && !entry.lastEvent && !entry.turnId) void (async () => {
       try {
         const snap = (await paseo.agents.ref(agentId).refresh())?.agent;
-        if (!signal.aborted && snap && !entry.turnId) {
+        if (!signal.aborted && snap && entry.round === round && !entry.turnId && turns.get(agentId) === entry) {
           entry.provider = snap.provider;
           entry.model = snap.model;
           if (snap.status === "running" || snap.status === "initializing") {
@@ -230,13 +273,11 @@ export default function contribute(server: PluginServerContext) {
 
     return () => {
       const current = turns.get(agentId);
-      if (current) {
+      if (current === entry) {
         current.subscribers.delete(listener);
-        if (current.subscribers.size === 0 && !current.running) {
+        if (current.subscribers.size === 0 && !current.running && !current.lastEvent) {
           stopAgentPoll(agentId, false);
-          if (!current.running) {
-            turns.delete(agentId);
-          }
+          turns.delete(agentId);
         }
       }
     };
@@ -251,6 +292,7 @@ export default function contribute(server: PluginServerContext) {
     for (const id of Array.from(pollControllers.keys())) {
       stopAgentPoll(id, false);
     }
+    for (const entry of turns.values()) clearTimeout(entry.expiry);
     turns.clear();
   };
 }

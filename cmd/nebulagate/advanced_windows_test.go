@@ -19,6 +19,34 @@ import (
 	"unsafe"
 )
 
+const miaomiaoTextModel = "qwen4-35b-a3b-custom-qwen4-uncensored-xl-miaomiao-neural-mtp"
+
+func TestAdvancedTextCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{
+		{`{"model_name":"custom","gpu":0,"args":["--ple-gguf","weights","--mtp","draft"]}`, true},
+		{`{"model_name":"custom","args":["--mtp=draft","--ple-gguf=weights"]}`, true},
+		{`{"model_name":"custom","gpu":1,"args":["--mtp=draft","--ple-gguf=weights"]}`, true},
+		{`{"model_name":"custom","gpu":-1,"args":["--mtp=draft","--ple-gguf=weights"]}`, false},
+		{`{"model_name":"custom","args":["--mtp","--ple-gguf","weights"]}`, false},
+		{`{"model_name":"custom","args":["--mtp=draft","--ple-gguf=weights","--draft-model=other"]}`, false},
+		{`{"model_name":"custom","args":["--ple-gguf","weights"]}`, false},
+		{`{"model_name":"","args":["--mtp=draft","--ple-gguf=weights"]}`, false},
+	} {
+		m := model{Source: fixtureFile(t, dir, "config.json", tc.config), Engine: "strata", Version: "0.1.77"}
+		if supportedText(m) != tc.want {
+			t.Error(tc.config)
+		}
+		m.Engine = "basalt"
+		if supportedText(m) {
+			t.Fatal("Strata settings offered for another engine")
+		}
+	}
+}
+
 func TestAdvancedBridgeCheck(t *testing.T) {
 	local := filepath.Join(os.Getenv("LOCALAPPDATA"), "Strata")
 	m := model{Source: filepath.Join(local, "install", "strata-"+miaomiaoTextModel+".json"), Name: miaomiaoTextModel, Engine: "strata", Version: "0.1.74"}
@@ -147,14 +175,18 @@ func TestAdvancedWorkflow(t *testing.T) {
 	graph := applyImageFields(tpl, job)
 	k := graph["5"].Inputs
 	if k["steps"] != 32 || k["cfg"] != 6.5 || k["seed"] != int64(42) || k["sampler_name"] != "dpmpp_2m" || k["scheduler"] != "karras" ||
-		graph["4"].Inputs["width"] != 1024 || graph["4"].Inputs["height"] != 960 || graph["2"].Inputs["text"] != "light, lake" ||
-		graph["3"].Inputs["text"] != "blur, fog" {
+		graph["4"].Inputs["width"] != 1024 || graph["4"].Inputs["height"] != 960 || graph["2"].Inputs["text"] != waiQualityPrefix+", light, lake" ||
+		graph["3"].Inputs["text"] != "blur, fog, "+waiBaseNegative {
 		t.Fatal(graph)
 	}
 	if publicJob(job).Advanced != nil {
 		t.Fatal("leaked settings")
 	}
-	v["height"] = "1216"
+	v["width"], v["height"] = "2048", "2048"
+	if err := v.validate(true); err != nil {
+		t.Fatal(err)
+	}
+	v["height"] = "2056"
 	if v.validate(true) == nil {
 		t.Fatal("pixel budget")
 	}
@@ -226,7 +258,7 @@ func testInlineAdvanced(t *testing.T, dpi int) {
 	usePrivateDesktop(t)
 	dir := t.TempDir()
 	m := model{Source: filepath.Join(dir, "model.json"), Name: miaomiaoTextModel, Engine: "strata", Version: "0.1.74"}
-	if err := os.WriteFile(m.Source, []byte(`{"model_name":"`+miaomiaoTextModel+`","gpu":0,"args":["--mtp","--ple-gguf"]}`), 0600); err != nil {
+	if err := os.WriteFile(m.Source, []byte(`{"model_name":"`+miaomiaoTextModel+`","gpu":0,"args":["--mtp","draft.gguf","--ple-gguf","model.gguf"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	choices := homeChoices{Schema: 1, Source: m.Source, Engine: m.Engine, Version: m.Version, WAI: true, Portable: true, Mode: autoMode}
@@ -875,7 +907,7 @@ func TestAdvancedStatusTransitions(t *testing.T) {
 	}
 
 	v := presetValues(true, "")
-	v["width"], v["height"], v["steps"] = "1536", "1536", "0"
+	v["width"], v["height"], v["steps"] = "2056", "2047", "0"
 	problems := v.problems(true)
 	if problems["steps"] == "" || problems["width"] == "" || problems["height"] == "" || problems["cfg"] != "" {
 		t.Fatal(problems)
@@ -907,7 +939,7 @@ func TestAdvancedImageObservation(t *testing.T) {
 	recordEvidence(dir, "generation", "", now.Add(time.Second), imageGraphEvidence(job, graph, errors.New("fixture")))
 	recordEvidence(dir, "generation", "", now, facts) // Late result must not win.
 	got := readEvidence(dir, "generation").Fields
-	if got["steps"].Failure == "" || !got["steps"].Known || got["steps"].Actual != "25" || got["width"].Failure != "" {
+	if got["steps"].Failure == "" || !got["steps"].Known || got["steps"].Actual != "28" || got["width"].Failure != "" {
 		t.Fatal(got)
 	}
 }
@@ -915,8 +947,8 @@ func TestAdvancedImageObservation(t *testing.T) {
 func TestAdvancedTextObservation(t *testing.T) {
 	dir := t.TempDir()
 	b := backend{script: filepath.Join(dir, "launcher.py")}
-	engine := installation{Root: dir, Engine: "strata", Version: "0.1.74"}
-	binding := model{Source: filepath.Join(dir, "source.json"), Engine: engine.Engine, Version: engine.Version, Name: miaomiaoTextModel}
+	engine := installation{Root: dir, Engine: "strata", Version: "0.1.77"}
+	binding := model{Source: filepath.Join(dir, "source.json"), Engine: engine.Engine, Version: engine.Version, Name: "custom-ready"}
 	runID := strings.Repeat("a", 32)
 	run := filepath.Join(b.stateDir(), runID)
 	if err := os.MkdirAll(run, 0700); err != nil {
@@ -940,7 +972,7 @@ func TestAdvancedTextObservation(t *testing.T) {
 	for _, name := range []string{exe, "strata-q4-lite.exe", "cublas64_13.dll", "cublasLt64_13.dll"} {
 		write(filepath.Join(dir, name), "")
 	}
-	write(filepath.Join(dir, "engine-component.json"), `{"id":"strata-q4-lite","platform":"windows-x86_64","backend":"cuda","variant":"cuda13","version":"0.1.74"}`)
+	write(filepath.Join(dir, "engine-component.json"), `{"id":"strata-q4-lite","platform":"windows-x86_64","backend":"cuda","variant":"cuda13","version":"0.1.77"}`)
 	writeJSON(filepath.Join(run, "config.json"), map[string]string{"exe": filepath.Join(dir, exe)})
 	writeJSON(filepath.Join(b.stateDir(), "active.json"), map[string]string{"run": runID})
 	writeJSON(filepath.Join(b.stateDir(), "last-ready.json"), readyLaunch{model: binding, Schema: 1, Run: runID, Executable: exe, Advanced: presetValues(false, "")})
@@ -963,6 +995,16 @@ func TestAdvancedTextObservation(t *testing.T) {
 	}
 	defer lock.Close()
 	e := observeAdvanced(b, binding, engine, false)
+	v := presetValues(false, "")
+	v["thinking"] = "开"
+	if err := (profile{Custom: map[string]settings{}, Applied: v}).save(b.stateDir(), binding); err != nil {
+		t.Fatal(err)
+	}
+	g := nativeGateway{backend: b}
+	body := g.thinkingDefault(httptest.NewRequest("POST", "/", nil), []byte(`{"model":"alias"}`))
+	if !strings.Contains(string(body), `"enable_thinking":true`) {
+		t.Fatalf("ready profile not applied: %s", body)
+	}
 	if !e.ready || e.fields["context"].Actual != "131072" || e.fields["reserve"].Failure == "" || e.fields["device"].Failure != "" || e.fields["tokens"].Known {
 		t.Fatalf("bad evidence: %+v", e)
 	}

@@ -203,7 +203,7 @@ func TestReferenceRejectMissingProfile(t *testing.T) {
 	graph := applyImageFields(tpl, imageJob{Prompt: "forest", Width: 64, Height: 64})
 	tune, _, _ := selectReferenceTuning(imageRequest{}, "style", "")
 	status := applyReferenceAdapter(t.Context(), newComfyClient(server.Listener.Addr().(*net.TCPAddr).Port), dir, referenceInput{png: []byte("not staged"), tuning: tune}, graph)
-	if !strings.Contains(status, "未就绪 IPAdapterAdvanced") || len(graph) != 7 {
+	if !strings.Contains(status, "未就绪 IPAdapterAdvanced") || len(graph) != len(tpl.Workflow) {
 		t.Fatal(status)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) > 0 {
@@ -309,22 +309,25 @@ func TestReferenceGuidanceEndToEndCleanupAndFallback(t *testing.T) {
 	comfyPort := comfySrv.Listener.Addr().(*net.TCPAddr).Port
 
 	var stagedDirs []string
-	s := imageSupervisor{
-		app:            &application{backend: b},
-		ctx:            context.Background(),
-		gameBusy:       func() bool { return false },
-		ramOK:          func() bool { return true },
-		free:           func() int { return 12288 },
-		stopModel:      func(imageSnapshot) (bool, error) { return false, nil },
-		snapshotActive: func() imageSnapshot { return imageSnapshot{} },
-		comfyAt:        func(int) *comfyClient { return newComfyClient(comfyPort) },
-		spawn: func(c imageConfig) (func(), error) {
-			if c.ipBase != "" {
-				stagedDirs = append(stagedDirs, c.ipBase)
-			}
-			return func() {}, nil
-		},
+	newSupervisor := func() *imageSupervisor {
+		return &imageSupervisor{
+			app:            &application{backend: b},
+			ctx:            context.Background(),
+			gameBusy:       func() bool { return false },
+			ramOK:          func() bool { return true },
+			free:           func() int { return 12288 },
+			stopModel:      func(imageSnapshot) (bool, error) { return false, nil },
+			snapshotActive: func() imageSnapshot { return imageSnapshot{} },
+			comfyAt:        func(int) *comfyClient { return newComfyClient(comfyPort) },
+			spawn: func(c imageConfig) (func(), error) {
+				if c.ipBase != "" {
+					stagedDirs = append(stagedDirs, c.ipBase)
+				}
+				return func() {}, nil
+			},
+		}
 	}
+	s := newSupervisor()
 
 	// 1. Verify managed slot execution with stageAdapter + applyReferenceAdapter + immediate temp dir cleanup.
 	portableCfg := imageConfig{
@@ -371,7 +374,7 @@ func TestReferenceGuidanceEndToEndCleanupAndFallback(t *testing.T) {
 	defer referenceInputs.Delete(slotJob.ID)
 
 	// Step A: Verify stageAdapter & temp ng-ip-* cleanup on runComfySlot startup failure.
-	failSup := s
+	failSup := newSupervisor()
 	var capturedIPBase string
 	failSup.spawn = func(c imageConfig) (func(), error) {
 		capturedIPBase = c.ipBase
@@ -400,7 +403,7 @@ func TestReferenceGuidanceEndToEndCleanupAndFallback(t *testing.T) {
 	runCfg := portableCfg
 	runCfg.ipBase = tempIPDir
 
-	lowVRAMSup := s
+	lowVRAMSup := newSupervisor()
 	lowVRAMSup.ownedPID = 1234
 	lowVRAMSup.free = func() int { return 8192 } // < 10240 MiB
 	lowGraph := applyImageFields(tpl, slotJob)
@@ -412,7 +415,7 @@ func TestReferenceGuidanceEndToEndCleanupAndFallback(t *testing.T) {
 		t.Fatalf("expected low VRAM text fallback, got status=%q adapterCalls=%d", lowJob.GuidanceStatus, adapterCalls.Load())
 	}
 
-	okSup := s
+	okSup := newSupervisor()
 	okSup.ownedPID = 1234
 	okSup.free = func() int { return 12288 } // >= 10240 MiB
 	okGraph := applyImageFields(tpl, slotJob)
@@ -430,7 +433,7 @@ func TestReferenceGuidanceEndToEndCleanupAndFallback(t *testing.T) {
 	// - referenceInputs entry is deleted after generate() returns
 	g := &nativeGateway{
 		backend:   b,
-		worker:    &s,
+		worker:    s,
 		transport: &http.Transport{},
 	}
 	defer g.transport.CloseIdleConnections()

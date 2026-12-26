@@ -2,6 +2,12 @@
 
 本文档汇总自发布基线 `7dde028` 以来同步至源码仓库的主要更新，并明确区分已实现/离线测试范围与尚未真机实证的边界。
 
+## 2026-12-26 · 通用模型适配、Anima 支持与五项开源限制解除
+- **WAI v17 P0 优化与 Qwen Skill**：`wai-v17.json` 新增 `CLIPSetLastLayer (-2)`、同步 `karras` / 28 步；网关自动补齐可覆盖的质量前置词与基础防崩负面词；新增 `docs/skills/wai-illustrious/SKILL.md`，并将生图工具描述改为允许简短过渡文字且须同轮立即调用。
+- **通用 ComfyUI 绘图模型与 Anima 支持**：新增 `anima.json`、`image_models_windows.go/_test.go`，解除单一文件名硬编码，自动识别整合包检查点与 `models/diffusion_models/` 下 Anima 三件套（Qwen3 编码器 + Qwen Image VAE）。
+- **文字模型去硬编码**：Strata 高级面板、网关视觉状态与审图后端解除模型名/版本绑定，改为按运行参数与当前就绪快照动态读取。
+- **五项开源通用适配**：WD 识图无管理员清理授权时可跳过清理（仍检查 RAM）；支持非弹性显存图文共存（显式 8192 MiB / 自动 8448 MiB 空闲显存）；单图分辨率上限放宽至 `2048×2048`；Strata 高级面板支持任意非负 GPU 编号；支持 `NEBULAGATE_PORT` 覆盖默认端口及任意命名的便携 ComfyUI 目录。
+
 ## 2026-12-21 · 预览版 40、MPL-2.0 许可与双版发布准备
 - **许可证与致谢**：根目录新增 `LICENSE`（MPL-2.0），在 `README.md` 补充第三方项目致谢与 Lite / Full 双版安装说明。
 - **ControlNet Union（单图显式 Canny）**：新增 `controlnet_windows.go`、`controlnet_windows_test.go` 与 `docs/CONTROLNET.md`，完成 WAI SDXL 单图显式 Canny 单机实出图验证（非全客户端验收）。

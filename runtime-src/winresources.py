@@ -11,7 +11,6 @@ import ntpath
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 from threading import Lock
 import time
@@ -140,9 +139,9 @@ def find_nvidia_smi():
     ):
         if os.environ.get(variable):
             candidate = Path(os.environ[variable]) / relative
-            if candidate.is_file():
+            if candidate.is_absolute() and candidate.is_file():
                 return str(candidate)
-    return shutil.which("nvidia-smi.exe")
+    return None
 
 
 def nvidia_sample(exe):
@@ -174,6 +173,12 @@ class NvmlMemory(C.Structure):
     _fields_ = [(field, C.c_ulonglong) for field in ("total", "free", "used")]
 
 
+class NvmlMemoryV2(C.Structure):
+    # Unlike v1, v2 separates driver-reserved memory from usage (nvidia-smi).
+    _fields_ = [("version", C.c_uint)] + [
+        (field, C.c_ulonglong) for field in ("total", "reserved", "free", "used")]
+
+
 class NvmlUtilization(C.Structure):
     _fields_ = [("gpu", C.c_uint), ("memory", C.c_uint)]
 
@@ -189,6 +194,9 @@ class Nvml:
                                 C.c_void_p, C.c_uint, C.POINTER(C.c_uint))
         self.memory = bind(dll, "nvmlDeviceGetMemoryInfo", C.c_int,
                            C.c_void_p, C.POINTER(NvmlMemory))
+        self.memory_v2 = (bind(dll, "nvmlDeviceGetMemoryInfo_v2", C.c_int,
+                               C.c_void_p, C.POINTER(NvmlMemoryV2))
+                          if hasattr(dll, "nvmlDeviceGetMemoryInfo_v2") else None)
         shutdown = bind(dll, "nvmlShutdown", C.c_int)
         if bind(dll, "nvmlInit_v2", C.c_int)() != 0:
             raise OSError("NVML initialization failed")
@@ -206,7 +214,13 @@ class Nvml:
             utilization, temperature, memory = NvmlUtilization(), C.c_uint(), NvmlMemory()
             has_utilization = self.utilization(handle, C.byref(utilization)) == 0
             has_temperature = self.temperature(handle, 0, C.byref(temperature)) == 0  # GPU sensor
-            has_memory = self.memory(handle, C.byref(memory)) == 0
+            has_memory = False
+            if self.memory_v2:
+                v2 = NvmlMemoryV2(C.sizeof(NvmlMemoryV2) | (2 << 24))
+                if self.memory_v2(handle, C.byref(v2)) == 0:
+                    memory, has_memory = v2, True
+            if not has_memory:
+                has_memory = self.memory(handle, C.byref(memory)) == 0
             gpus.append({
                 "index": index,
                 "utilization_percent": utilization.gpu if has_utilization else None,
@@ -221,7 +235,7 @@ class Nvml:
 def nvml_driver():
     # Use trusted driver locations only; do not search the working directory or PATH.
     candidates = ["nvml.dll"]
-    if os.environ.get("ProgramFiles"):
+    if os.environ.get("ProgramFiles") and Path(os.environ["ProgramFiles"]).is_absolute():
         candidates.append(str(Path(os.environ["ProgramFiles"]) / r"NVIDIA Corporation\NVSMI\nvml.dll"))
     for path in candidates:
         try:
@@ -260,9 +274,24 @@ class ResourceSampler:
             }
 
 
+class MonitorGPU:
+    """Prefer the cached driver. Never spawn a CLI on every failed tick."""
+    def __init__(self):
+        self.next_fallback = 0
+
+    def __call__(self):
+        rows = nvml_sample()
+        if rows:
+            return rows
+        now = time.monotonic()
+        if now < self.next_fallback:
+            return None
+        self.next_fallback = now + 30
+        return nvidia_sample(find_nvidia_smi())
+
+
 def monitor(model, interval, watch, override):
-    nvidia_smi = find_nvidia_smi()
-    sampler = ResourceSampler(model, override, lambda: nvidia_sample(nvidia_smi))
+    sampler = ResourceSampler(model, override, MonitorGPU())
     sampler.sample(include_gpu=False)  # Prime the CPU and volume counters before the first report.
     deadline = time.monotonic() + interval
     while True:

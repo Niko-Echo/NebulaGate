@@ -14,10 +14,6 @@ import (
 	"strings"
 )
 
-// Identify the installed text-only Strata preset from the managed run, not
-// from the client-supplied model alias.
-const miaomiaoTextModel = "qwen4-35b-a3b-custom-qwen4-uncensored-xl-miaomiao-neural-mtp"
-
 const imageEchoChatLimit = 32 << 20
 
 func imageEchoDir(state string) string {

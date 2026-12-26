@@ -94,7 +94,7 @@ func elasticFixture(t *testing.T) imageSnapshot {
 	return imageSnapshot{live: true, resolved: true, run: run, record: readyLaunch{Run: filepath.Base(run), model: model{Engine: "strata", Version: "0.1.74"}}}
 }
 
-func TestWDRequiresNewAuthorizedReceipt(t *testing.T) {
+func TestWDOptionalStandby(t *testing.T) {
 	snap := elasticFixture(t)
 	b := backend{script: filepath.Join(t.TempDir(), "launcher.py")}
 	ctx := context.Background()
@@ -104,8 +104,8 @@ func TestWDRequiresNewAuthorizedReceipt(t *testing.T) {
 	loads, calls := 0, 0
 	load := func(context.Context) (string, error) { loads++; return "tags", nil }
 	fixtureFile(t, b.stateDir(), "cache-auto.json", "false")
-	if _, err := g.withTagReceipt(ctx, load); err == nil {
-		t.Fatal("disabled cleanup allowed WD")
+	if _, err := g.withTagReceipt(ctx, load); err != nil {
+		t.Fatal(err)
 	}
 	fixtureFile(t, b.stateDir(), "cache-auto.json", "true")
 	for _, result := range []cacheauth.Result{cacheauth.Completed, cacheauth.Partial, cacheauth.GuardBusy, cacheauth.Unverified, cacheauth.Completed} {
@@ -115,8 +115,42 @@ func TestWDRequiresNewAuthorizedReceipt(t *testing.T) {
 		}
 	}
 	s.standby = func() (cacheauth.Result, error) { return cacheauth.Completed, cacheauth.ErrUnavailable }
-	if _, err := g.withTagReceipt(ctx, load); err == nil || calls != 5 || loads != 2 {
-		t.Fatal("WD stale or unavailable receipt accepted")
+	if _, err := g.withTagReceipt(ctx, load); err != nil || calls != 5 || loads != 4 {
+		t.Fatal("WD missing authorization fallback")
+	}
+	s.standby = nil
+	fixtureFile(t, snap.run, "config.json", `{"gpu":1}`)
+	if _, err := g.withTagReceipt(ctx, load); err != nil || loads != 5 {
+		t.Fatal("non-elastic WD")
+	}
+	s.ramOK = func() bool { return false }
+	if _, err := g.withTagReceipt(ctx, load); err == nil || loads != 5 {
+		t.Fatal("low RAM allowed WD")
+	}
+	s.ramOK = func() bool { return true }
+	s.gameBusy = func() bool { return true }
+	if _, err := g.withTagReceipt(ctx, load); err == nil {
+		t.Fatal("WD during game")
+	}
+	s.gameBusy = func() bool { return false }
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := g.withTagReceipt(canceled, load); err == nil {
+		t.Fatal("WD after cancellation")
+	}
+	slots.waiting.Add(1)
+	_, err := g.withTagReceipt(ctx, load)
+	slots.waiting.Add(-1)
+	if err == nil {
+		t.Fatal("WD during manual preemption")
+	}
+	snap = elasticFixture(t)
+	s.standby = func() (cacheauth.Result, error) {
+		snap.epoch++
+		return cacheauth.Completed, nil
+	}
+	if _, err := g.withTagReceipt(ctx, load); err == nil || loads != 5 {
+		t.Fatal("WD after model change")
 	}
 }
 
@@ -220,6 +254,11 @@ func TestHybridSlotAndRecovery(t *testing.T) {
 		t.Fatal("cancellation did not reset")
 	}
 	snap.record.Version = "0.1.77"
+	if !snap.elastic() {
+		t.Fatal("elastic capability rejected solely due to release")
+	}
+	fixtureFile(t, snap.run, "config.json", `{"args":["--kv-resident","32768"]}`)
+	s.free = func() int { return 4096 }
 	if s.dispatch(cfg, &job, no, func(*imageSnapshot) error { return nil }) == nil {
 		t.Fatal("forced coexistence silently fell back")
 	}
@@ -417,9 +456,7 @@ HTTPServer(('127.0.0.1',int(sys.argv[sys.argv.index('--port')+1])),H).serve_fore
 func TestSharedModeUsesNativeImageGateway(t *testing.T) {
 	root := t.TempDir()
 	b := detectBackend(root, os.Getenv("LOCALAPPDATA"), root)
-	if b.python == "" {
-		t.Skip("no Python")
-	}
+	b.python = ""
 	b.share = fixtureFile(t, root, "preview-share.exe", "not executable; no ready model")
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

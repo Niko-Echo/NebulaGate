@@ -1,8 +1,6 @@
 import {
-  useAgent,
   useAgents,
   useSettings,
-  useSubscription,
   type PluginChatFooterItemProps,
   type PluginClientContext,
   type PluginComposerPillItemProps,
@@ -13,192 +11,86 @@ import {
 } from "@getpaseo/plugin/client";
 import {
   ComposerPill,
-  Markdown,
   SettingsCard,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
   WorkspaceRowBadge,
-  useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { z } from "zod";
-import { formatCompactPillLabel, formatWakeBarSummary, isTerminalAlertPhase } from "./client/format.js";
+import { formatCompactPillLabel, formatWakeBarSummary } from "./client/format.js";
 import { wakePluginSettings, watchWakeProgress, type WakeProgressEvent } from "./shared/contracts.js";
 
-// Shared across the footer bar and the assistant row so the animation starts from the
-// last displayed percentage and the row above the answer takes over without a gap.
-const lastWakingPercent = new Map<string, number>();
-const displayedWakePercent = new Map<string, number>();
-// Number of mounted wake surfaces that currently show a waking/ready bar per agent.
-const wakeBarHookCounts = new Map<string, number>();
-// Set once the assistant row above the answer has painted a wake bar. The footer keeps
-// its own copy until then, so there is no blank frame during the handoff.
-const assistantBarAgents = new Set<string>();
-const assistantBarListeners = new Set<() => void>();
+import { createWakeStore } from "./client/wake.js";
 
-function subscribeAssistantBar(listener: () => void) {
-  assistantBarListeners.add(listener);
-  return () => {
-    assistantBarListeners.delete(listener);
-  };
-}
-
-function notifyAssistantBar() {
-  for (const listener of assistantBarListeners) listener();
-}
-
-function claimAssistantBar(agentId: string) {
-  if (assistantBarAgents.has(agentId)) return;
-  assistantBarAgents.add(agentId);
-  notifyAssistantBar();
-}
-
-function clearAssistantBar(agentId: string) {
-  if (!assistantBarAgents.delete(agentId)) return;
-  notifyAssistantBar();
-}
-
-function noteWakeEvent(ev: WakeProgressEvent) {
-  if (ev.phase === "waking") {
-    lastWakingPercent.set(ev.agentId, ev.percent);
+function channel(client: PluginClientContext, agentId: string) {
+  const store = createWakeStore(agentId);
+  let users = 0, generation = 0;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  let release: (() => void) | undefined;
+  function stop() {
+    clearTimeout(idle);
+    generation++;
+    release?.();
+    release = undefined;
+    store.reset();
   }
-  if (ev.phase === "hidden") {
-    lastWakingPercent.delete(ev.agentId);
-    displayedWakePercent.delete(ev.agentId);
-    clearAssistantBar(ev.agentId);
+  function subscribe(fn: () => void) {
+    clearTimeout(idle);
+    const off = store.listen(fn);
+    users++;
+    if (!release) {
+      const token = ++generation;
+      const closed = () => {
+        if (token === generation) stop();
+      };
+      try {
+        const handle = client.subscribe(watchWakeProgress, { agentId }, ev => {
+          if (token === generation) store.receive(ev);
+        }, { onClosed: closed });
+        if (token === generation) release = handle;
+        void handle.ready?.catch(closed);
+      } catch {
+        closed();
+      }
+    }
+    return () => {
+      off();
+      // Keep the original clock through brief tab changes and React remounts.
+      if (--users === 0 && release) idle = setTimeout(stop, 1550);
+    };
   }
+  return { ...store, subscribe, stop };
 }
 
-function useLiveAgentWakeState(agentId: string): WakeProgressEvent | null {
-  const agentStatus = useAgent(agentId, (a) => a.status);
-  const isTurnLive = agentStatus === "running" || agentStatus === "initializing";
-  const [visibleEvent, setVisibleEvent] = useState<WakeProgressEvent | null>(null);
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+type Channel = ReturnType<typeof channel>;
 
-  const subInput = useMemo(() => ({ agentId }), [agentId]);
-
-  const handleEvent = useCallback((latest: WakeProgressEvent) => {
-    if (hideTimerRef.current) {
-      clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
-    }
-
-    if (latest.phase === "hidden") {
-      noteWakeEvent(latest);
-      setVisibleEvent(null);
-      return;
-    }
-
-    noteWakeEvent(latest);
-    setVisibleEvent(latest);
-
-    if (latest.phase === "ready_flash") {
-      hideTimerRef.current = setTimeout(() => {
-        setVisibleEvent((cur) => (cur?.seq === latest.seq ? null : cur));
-      }, 1450);
-    } else if (isTerminalAlertPhase(latest.phase)) {
-      hideTimerRef.current = setTimeout(() => {
-        setVisibleEvent((cur) => (cur?.seq === latest.seq ? null : cur));
-      }, 6500);
-    }
-  }, [agentId]);
-
-  useSubscription(watchWakeProgress, subInput, handleEvent);
-
+function useFrame(store: Channel, ev: WakeProgressEvent) {
+  const [, redraw] = useState(0);
   useEffect(() => {
-    if (isTurnLive) return;
-    // Allow one scheduled status poll to confirm a fast answer before hiding.
-    const timeout = setTimeout(() => {
-      setVisibleEvent(cur => cur?.phase === "waking" ? null : cur);
-    }, 9000);
-    return () => clearTimeout(timeout);
-  }, [isTurnLive]);
-
-  useEffect(() => {
-    return () => {
-      if (hideTimerRef.current) {
-        clearTimeout(hideTimerRef.current);
-      }
-    };
-  }, []);
-
-  const barActive =
-    visibleEvent?.phase === "waking" || visibleEvent?.phase === "ready_flash";
-  useEffect(() => {
-    if (!barActive) return;
-    wakeBarHookCounts.set(agentId, (wakeBarHookCounts.get(agentId) ?? 0) + 1);
-    return () => {
-      const left = (wakeBarHookCounts.get(agentId) ?? 1) - 1;
-      if (left > 0) {
-        wakeBarHookCounts.set(agentId, left);
-      } else {
-        wakeBarHookCounts.delete(agentId);
-        lastWakingPercent.delete(agentId);
-        displayedWakePercent.delete(agentId);
-        clearAssistantBar(agentId);
-      }
-    };
-  }, [agentId, barActive]);
-
-  return visibleEvent?.agentId === agentId ? visibleEvent : null;
-}
-
-// Full-width timeline footer independent of the horizontal composer rail.
-function useAnimatedPercent(ev: WakeProgressEvent | null) {
-  const value = useRef(0);
-  const last = useRef<WakeProgressEvent | null>(null);
-  const [pct, setPct] = useState(0);
-  useEffect(() => {
-    const prev = last.current;
-    last.current = ev;
-    if (!ev || (ev.phase !== "waking" && ev.phase !== "ready_flash")) {
-      if (ev) displayedWakePercent.delete(ev.agentId);
-      value.current = 0;
-      setPct(0);
-      return;
-    }
-    const ready = ev.phase === "ready_flash";
-    const agentId = ev.agentId;
-    const reset = !prev || prev.agentId !== agentId || ev.seq <= prev.seq || prev.phase !== "waking";
-    const from = reset
-      ? Math.max(
-          0,
-          Math.min(
-            ready ? 100 : 99,
-            displayedWakePercent.get(agentId) ??
-              (ready ? lastWakingPercent.get(agentId) ?? 0 : 0),
-          ),
-        )
-      : value.current;
-    const target = ready ? 100 : Math.max(from, Math.min(99,ev.percent));
-    const start = Date.now();
-    function frame() {
-      const t = Math.min(1, Math.max(0, Date.now()-start)/(ready ? 350 : 1550));
-      value.current = from + (target-from)*(1-(1-t)**(ready ? 3 : 1.4));
-      displayedWakePercent.set(agentId, value.current);
-      setPct(value.current);
-      if (t === 1) clearInterval(timer);
-    }
-    value.current = from;
-    setPct(from);
-    const timer = setInterval(frame, 25);
+    const timer = setInterval(() => {
+      redraw(n => n + 1);
+      if (!store.frame().moving) clearInterval(timer);
+    }, 25);
     return () => clearInterval(timer);
-  }, [ev]);
-  return pct;
+  }, [store, ev]);
+  return store.frame();
 }
 
 function ColdWakeBar({
+  store,
   ev,
   theme,
   layout,
 }: {
+  store: Channel;
   ev: WakeProgressEvent;
   theme: PluginChatFooterItemProps["theme"];
   layout: PluginChatFooterItemProps["layout"];
 }) {
-  const animated = useAnimatedPercent(ev);
+  const { percent: animated, scale } = useFrame(store, ev);
   const styles = useMemo(() => createBarStyles(theme, layout.compact), [theme, layout.compact]);
   const summary = formatWakeBarSummary(ev);
   const fillColor =
@@ -214,7 +106,12 @@ function ColdWakeBar({
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, scale < 1 && {
+        opacity: scale, overflow: "hidden", maxHeight: (layout.compact ? 48 : 56) * scale,
+        paddingVertical: (layout.compact ? 7 : 9) * scale,
+        marginTop: (layout.compact ? 6 : 8) * scale,
+        marginBottom: (layout.compact ? 4 : 6) * scale, borderWidth: scale,
+      }]}
       accessibilityRole="progressbar"
       accessibilityLabel={`${summary.title} ${summary.badge}`}
       testID="nebulagate-cold-wake-bar"
@@ -237,139 +134,110 @@ function ColdWakeBar({
   );
 }
 
-function ColdWakeFooterBar({ agentId, theme, layout }: PluginChatFooterItemProps) {
-  const ev = useLiveAgentWakeState(agentId);
-  const assistantClaimed = useSyncExternalStore(
-    subscribeAssistantBar,
-    () => assistantBarAgents.has(agentId),
-    () => false,
-  );
-  const toast = useToast();
-  const lastAnnouncedKeyRef = useRef<string>("");
+const anchorSchema = z.object({ round: z.string().min(1) });
 
-  useEffect(() => {
+function createSurfaces(client: PluginClientContext) {
+  const channels = new Map<string, Channel>();
+  function get(id: string) {
+    let store = channels.get(id);
+    if (!store) {
+      store = channel(client, id);
+      channels.set(id, store);
+    }
+    return store;
+  }
+  function useLiveAgentWakeState(id: string) {
+    const store = get(id);
+    return useSyncExternalStore(store.subscribe, store.read, store.read);
+  }
+  // Historical rows are local readers only. Visible host surfaces own the wire.
+  function Anchor({ agentId, item, theme, layout }: PluginTimelineItemProps<z.infer<typeof anchorSchema>>) {
+    const store = get(agentId);
+    const read = () => store.read(item.data.round);
+    const ev = useSyncExternalStore(store.listen, read, read);
+    return ev ? <ColdWakeBar store={store} ev={ev} theme={theme} layout={layout} /> : null;
+  }
+  function Footer({ agentId }: PluginChatFooterItemProps) {
+    useLiveAgentWakeState(agentId);
+    return null;
+  }
+
+  function WakeDetailPopover({ agentId, theme, close }: PluginComposerPillPopoverProps) {
+    const ev = useLiveAgentWakeState(agentId);
+    const summary = ev ? formatWakeBarSummary(ev) : null;
+    return (
+      <View style={{ padding: 14, gap: 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>
+          NebulaGate 模型唤醒状态
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+          {summary && summary.title
+            ? `${summary.title}（${summary.badge}）`
+            : "当前无冷启动加载任务（模型已就绪或处于空闲态）。"}
+        </Text>
+        <Text
+          onPress={close}
+          style={{ color: theme.colors.accent, fontSize: 13, marginTop: 4, fontWeight: "500" }}
+        >
+          关闭
+        </Text>
+      </View>
+    );
+  }
+
+  /**
+   * Secondary supplementary pill in ComposerTrackBar (never relied upon as the sole indicator on narrow
+   * screens where horizontal track scrolling could push pills off-screen; tapping opens a detail sheet).
+   */
+  function ColdWakeComposerPill({ agentId, openPopover }: PluginComposerPillItemProps) {
+    const ev = useLiveAgentWakeState(agentId);
+    const handlePress = useCallback(() => {
+      openPopover(WakeDetailPopover);
+    }, [openPopover]);
+
     if (!ev || ev.phase === "hidden") {
-      lastAnnouncedKeyRef.current = "";
-      return;
+      return null;
     }
-    const milestoneKey = `${ev.phase}:${ev.detail ?? ""}`;
-    if (milestoneKey === lastAnnouncedKeyRef.current) return;
-    lastAnnouncedKeyRef.current = milestoneKey;
+    const label = formatCompactPillLabel(ev);
+    if (!label) return null;
 
-    if (isTerminalAlertPhase(ev.phase)) {
-      const summary = formatWakeBarSummary(ev);
-      toast.show(summary.title, {
-        variant: summary.tone === "danger" ? "error" : "warning",
-        durationMs: 3600,
-      });
-    }
-  }, [ev, toast]);
-
-  if (!ev || ev.phase === "hidden") {
-    return null;
-  }
-  if (assistantClaimed) {
-    return null;
+    return <ComposerPill icon="Cpu" label={label} title={`NebulaGate: ${label}`} onPress={handlePress} />;
   }
 
-  return <ColdWakeBar ev={ev} theme={theme} layout={layout} />;
-}
-
-const wakeAssistantSchema = z.object({ text: z.string() });
-type WakeAssistantData = z.infer<typeof wakeAssistantSchema>;
-
-/**
- * As soon as the answer text streams, the assistant row temporarily renders the progress
- * card above the answer text, so the text growth pushes the card upward instead of it
- * appearing above the card in the chat footer.
- */
-function ColdWakeAssistant({
-  agentId,
-  item,
-  theme,
-  layout,
-}: PluginTimelineItemProps<WakeAssistantData>) {
-  const ev = useLiveAgentWakeState(agentId);
-  const showBar = ev !== null;
-  useEffect(() => {
-    if (showBar) claimAssistantBar(agentId);
-  }, [agentId, showBar]);
-  return (
-    <View style={{ width: "100%" }}>
-      {showBar && ev ? <ColdWakeBar ev={ev} theme={theme} layout={layout} /> : null}
-      <Markdown>{item.data.text}</Markdown>
-    </View>
-  );
-}
-
-function WakeDetailPopover({ agentId, theme, close }: PluginComposerPillPopoverProps) {
-  const ev = useLiveAgentWakeState(agentId);
-  const summary = ev ? formatWakeBarSummary(ev) : null;
-  return (
-    <View style={{ padding: 14, gap: 8 }}>
-      <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>
-        NebulaGate 模型唤醒状态
-      </Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-        {summary && summary.title
-          ? `${summary.title}（${summary.badge}）`
-          : "当前无冷启动加载任务（模型已就绪或处于空闲态）。"}
-      </Text>
-      <Text
-        onPress={close}
-        style={{ color: theme.colors.accent, fontSize: 13, marginTop: 4, fontWeight: "500" }}
-      >
-        关闭
-      </Text>
-    </View>
-  );
-}
-
-/**
- * Secondary supplementary pill in ComposerTrackBar (never relied upon as the sole indicator on narrow
- * screens where horizontal track scrolling could push pills off-screen; tapping opens a detail sheet).
- */
-function ColdWakeComposerPill({ agentId, openPopover }: PluginComposerPillItemProps) {
-  const ev = useLiveAgentWakeState(agentId);
-  const handlePress = useCallback(() => {
-    openPopover(WakeDetailPopover);
-  }, [openPopover]);
-
-  if (!ev || ev.phase === "hidden") {
-    return null;
+  function ActiveAgentWorkspaceBadge({ agentId }: { agentId: string }) {
+    const ev = useLiveAgentWakeState(agentId);
+    if (!ev || ev.phase !== "waking") return null;
+    return (
+      <WorkspaceRowBadge
+        icon="Cpu"
+        tone="info"
+        label={`唤醒 ${ev.percent}%`}
+        accessibilityLabel={`NebulaGate 模型唤醒 ${ev.percent}%`}
+      />
+    );
   }
-  const label = formatCompactPillLabel(ev);
-  if (!label) return null;
 
-  return <ComposerPill icon="Cpu" label={label} title={`NebulaGate: ${label}`} onPress={handlePress} />;
-}
+  /**
+   * Workspace sidebar row badge when any agent in the workspace is cold-waking.
+   */
+  function ColdWakeWorkspaceBadge({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
+    const activeAgents = useAgents({
+      where: (a) =>
+        a.workspaceId === workspaceId &&
+        !a.background &&
+        (a.status === "running" || a.status === "initializing"),
+    });
+    const firstActive = activeAgents[0];
+    if (!firstActive) return null;
+    return <ActiveAgentWorkspaceBadge agentId={firstActive.id} />;
+  }
 
-function ActiveAgentWorkspaceBadge({ agentId }: { agentId: string }) {
-  const ev = useLiveAgentWakeState(agentId);
-  if (!ev || ev.phase !== "waking") return null;
-  return (
-    <WorkspaceRowBadge
-      icon="Cpu"
-      tone="info"
-      label={`唤醒 ${ev.percent}%`}
-      accessibilityLabel={`NebulaGate 模型唤醒 ${ev.percent}%`}
-    />
-  );
-}
-
-/**
- * Workspace sidebar row badge when any agent in the workspace is cold-waking.
- */
-function ColdWakeWorkspaceBadge({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
-  const activeAgents = useAgents({
-    where: (a) =>
-      a.workspaceId === workspaceId &&
-      !a.background &&
-      (a.status === "running" || a.status === "initializing"),
-  });
-  const firstActive = activeAgents[0];
-  if (!firstActive) return null;
-  return <ActiveAgentWorkspaceBadge agentId={firstActive.id} />;
+  return { Anchor, Footer, ColdWakeComposerPill, ColdWakeWorkspaceBadge,
+    dispose() {
+      for (const store of channels.values()) store.stop();
+      channels.clear();
+    },
+  };
 }
 
 function WakeSettingsScreen(_props: PluginSurfaceProps) {
@@ -469,40 +337,19 @@ export default function contribute(client: PluginClientContext) {
     }),
   );
 
-  cleanups.push(
-    client.addTimelineTransformer({
-      id: "cold-wake-assistant",
-      query: { itemType: "assistant_message" },
-      transform({ item, phase }) {
-        if (phase !== "streaming" || wakeBarHookCounts.size === 0) {
-          return undefined;
-        }
-        return {
-          items: [
-            {
-              type: "plugin",
-              id: "cold-wake-assistant",
-              kind: "nebulagate-wake-assistant",
-              version: 1,
-              data: { text: item.text },
-            },
-          ],
-        };
-      },
-    }),
-    client.addTimelineRenderer({
-      kind: "nebulagate-wake-assistant",
-      version: 1,
-      schema: wakeAssistantSchema,
-      Component: ColdWakeAssistant,
-    }),
-  );
+  const { Anchor, Footer, ColdWakeComposerPill, ColdWakeWorkspaceBadge, dispose } = createSurfaces(client);
+  cleanups.push(dispose, client.addTimelineRenderer({
+    kind: "nebulagate-wake-anchor",
+    version: 1,
+    schema: anchorSchema,
+    Component: Anchor,
+  }));
 
   if (client.addChatFooterItem) {
     cleanups.push(
       client.addChatFooterItem({
         id: "cold-wake-bar",
-        Component: ColdWakeFooterBar,
+        Component: Footer,
       }),
     );
   }

@@ -106,19 +106,7 @@ func (b backend) cacheAutoSetting() (bool, error) {
 }
 
 func (b backend) setCacheAuto(enabled bool) error {
-	b = b.activeBridge()
-	if b.python == "" {
-		return fmt.Errorf("未找到可用的 Python 桥接运行环境")
-	}
-	value := "off"
-	if enabled {
-		value = "on"
-	}
-	out, err := b.run(8*time.Second, "cache-auto", value)
-	if err == nil && strings.TrimSpace(string(out)) != value {
-		return fmt.Errorf("桥接未确认保存的设置")
-	}
-	return err
+	return b.saveCachePreference("cache-auto.json", enabled, b.cacheAutoSetting)
 }
 
 func (b backend) cacheAfterSetting() (bool, error) {
@@ -138,19 +126,42 @@ func (b backend) cacheAfterSetting() (bool, error) {
 }
 
 func (b backend) setCacheAfter(enabled bool) error {
-	b = b.activeBridge()
-	if b.python == "" {
-		return fmt.Errorf("未找到可用的 Python 桥接运行环境")
+	return b.saveCachePreference("cache-after.json", enabled, b.cacheAfterSetting)
+}
+
+// Only persist the preference. Authorization and cleanup stay with cacheauth.
+// Use the same first-byte exclusive lock and timeout as launcher.control_lock.
+func (b backend) saveCachePreference(name string, enabled bool, read func() (bool, error)) error {
+	dir := b.stateDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
 	}
-	value := "off"
-	if enabled {
-		value = "on"
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lock, err := tryStateLock(filepath.Join(dir, "control.lock"), true)
+		if err != nil {
+			return err
+		}
+		if lock != nil {
+			defer lock.Close()
+			data, _ := json.Marshal(enabled)
+			if err := atomicWrite(filepath.Join(dir, name), data); err != nil {
+				return err
+			}
+			got, err := read()
+			if err != nil {
+				return err
+			}
+			if got != enabled {
+				return errors.New("清理设置未能保存")
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("启动器正忙，请稍后重试")
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	out, err := b.run(8*time.Second, "cache-after", value)
-	if err == nil && strings.TrimSpace(string(out)) != value {
-		return fmt.Errorf("桥接未确认保存的设置")
-	}
-	return err
 }
 
 const autoCachePrefix = "Automatic Windows memory cleanup: "

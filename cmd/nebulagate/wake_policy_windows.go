@@ -50,6 +50,10 @@ func (p wakePolicy) save(dir string) error {
 	return atomicWrite(filepath.Join(dir, wakePolicyFile), data)
 }
 func loadWakePolicy(dir string) (wakePolicy, error) {
+	return readWakePolicy(dir, true)
+}
+
+func readWakePolicy(dir string, migrate bool) (wakePolicy, error) {
 	p := defaultWakePolicy()
 	data, err := os.ReadFile(filepath.Join(dir, wakePolicyFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -66,7 +70,10 @@ func loadWakePolicy(dir string) (wakePolicy, error) {
 		case "auto":
 			p.Mode = "custom"
 		}
-		return p, p.save(dir)
+		if migrate {
+			return p, p.save(dir)
+		}
+		return p, nil
 	}
 	if err != nil {
 		return p, err

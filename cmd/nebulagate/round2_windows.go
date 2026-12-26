@@ -216,7 +216,7 @@ func (a *application) roundCommand(id int) bool {
 		a.renderModels()
 		a.detail("已更新显示名称 · "+next.display(m), false)
 	case addLocal:
-		path, err := pickFile(a.hwnd, "本地模型 · GGUF / SDXL 完整检查点", "*.gguf;*.safetensors;*.json")
+		path, err := pickFile(a.hwnd, "本地模型 · GGUF / 完整检查点 / Anima 扩散模型", "*.gguf;*.safetensors;*.json")
 		if err != nil {
 			a.detail(err.Error(), true)
 		} else if path != "" {
@@ -234,6 +234,12 @@ func (a *application) modelRow(m model) catalogRow {
 		row.badge = "绘图"
 		if !regular(m.Source) || !a.imageAssets.engine {
 			row.status, row.color = "缺文件", errorColor
+		}
+		if layout := locateImageModel(m.Source); layout.anima {
+			row.detail = "Anima · " + row.detail
+			if _, _, err := layout.companions(); err != nil {
+				row.detail, row.status, row.color = err.Error(), "缺文件", errorColor
+			}
 		}
 	} else {
 		row.detail = "配置文件"

@@ -104,8 +104,8 @@ CLIP Vision 的中心裁方会裁掉 768×1280 正面图上下各约 256 像素�
 
 审图默认随已有 WAI 高级设置；单次调用可用 `review:true` / `review:false` 覆盖。
 提供 `requirements` 时两轮都按同一份原始要求评估；缺省时只按工具收到的标签检查，
-并在结果中明示。只有提供原始要求时才允许纠错重画。审图只调用已运行且空闲、声明了图像输入能力的本机 Miaomiao 视觉
-后端。WD 标签、文本回复和图片可下载状态均不构成视觉验收。
+并在结果中明示。只有提供原始要求时才允许纠错重画。审图使用当前已就绪、空闲且开启视觉的本机后端，
+请求中的模型名来自该运行实例。WD 标签、文本回复和图片可下载状态均不构成视觉验收。
 
 明确不符且有可安全加强的已有标签时，最多重画一次：保持角色、视角和生成设置，最多
 给三个已有标签加权。第二张经视觉模型判断更符合才替换首图；否则工具仍回传首图。
@@ -168,7 +168,7 @@ CLIP Vision 的中心裁方会裁掉 768×1280 正面图上下各约 256 像素�
 
 - **语义区域（`area`）**：支持 `left`、`center`、`right`、`top`、`bottom`、`top_left`、`top_right`、`bottom_left`、`bottom_right`、`foreground`、`background`；单次调用最多 3 个区域且 `area` 不可重复。`left + center + right` 同时出现时自动按三列比例切分并留柔和过渡带。
 - **短标签与全局/局部隔离（`tags`）**：每区 `tags` 必填（英文逗号短标签，≤320 字符、≤24 项，禁止在局部写 `NOT ` 排除词，排除项统一放顶层 `negative`）。服务端自动将局部专属的人物/服装/颜色标签从全局 `prompt` 中隔离剥离（保留全局人数、场景、镜头和共享画风），并确保顶层 `negative` 不会误删任一区域明确请求的正词。
-- **ComfyUI 原生节点接入**：已核对本机 ComfyUI `nodes.py`，局部区域仅在存在 `regions` 时按序生成 `CLIPTextEncode` → `ConditioningSetAreaPercentage`（默认 `strength: 0.8`，可选范围 `0.3–1.2`，零额外大模型显存开销）→ `ConditioningCombine` 汇入采样器正向条件；无 `regions` 时保持原 7 节点图不变。
+- **ComfyUI 原生节点接入**：WAI v17 基础图有 8 个节点，全局正负词和区域编码共用 `CLIPSetLastLayer`（-2）。仅在存在 `regions` 时按序生成 `CLIPTextEncode` → `ConditioningSetAreaPercentage`（默认 `strength: 0.8`，可选范围 `0.3–1.2`）→ `ConditioningCombine` 汇入采样器正向条件。
 - **审图与重画兼容**：开启审图时会将 `regional_tags` 一并纳入比对；触发单次纠错重画时，最多加强 3 个调用方原有正词（局部标签仅在所属区域内就地加权，不会跨区泄漏）。
 ### 单图局部重绘（受管 WAI）
 

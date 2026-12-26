@@ -66,7 +66,32 @@ class Advanced(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge.apply_advanced(cfg, "0.1.74", v, True)
         with self.assertRaises(launcher.LauncherError):
-            bridge.apply_advanced(cfg, "0.1.75", values, True)
+            bridge.apply_advanced(dict(cfg, gpu=-1), "0.1.75", values, True)
+        other = dict(cfg, gpu=1)
+        bridge.apply_advanced(other, "0.1.75", values, True)
+        self.assertEqual(other["gpu"], 1)
+        self.assertNotIn("--vram-elastic", other["args"])
+
+    def test_custom_binding(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            for name in ("strata.exe", "strata-vision.exe", "model.gguf", "ple.gguf", "draft.gguf", "proj.gguf"):
+                (base / name).touch()
+            source = base / "source.json"
+            doc = dict(model_name="custom", exe="strata.exe", gpu=0,
+                       args=["--native=model.gguf", "--ple-gguf=ple.gguf", "--mtp=draft.gguf"])
+            for visual in (False, True):
+                if visual:
+                    doc["vision"] = {"mmproj": "proj.gguf", "exe": "ignored.exe"}
+                source.write_text(json.dumps(doc))
+                cfg = bridge.prepare(source, "strata", base / "strata.exe", None)
+                bridge.apply_advanced(cfg, "0.1.77", dict(values, vision="开" if visual else "关"), True)
+                self.assertEqual(bridge.option(cfg["args"], "--mtp"), str(base / "draft.gguf"))
+                self.assertEqual("--vision" in cfg["args"], visual)
+                if visual:
+                    self.assertEqual(cfg["vision"]["exe"], str(base / "strata-vision.exe"))
+                    self.assertEqual(cfg["vision"]["mmproj"], str(base / "proj.gguf"))
+                    self.assertEqual(cfg["vision"]["model"], str(base / "model.gguf"))
 
     def test_effective_runtime(self):
         with tempfile.TemporaryDirectory() as td:
@@ -84,7 +109,7 @@ class Advanced(unittest.TestCase):
             proc=object(), alive=lambda: True)
 
         class Service:
-            model = bridge.MIAOMIAO
+            model = "custom"
             vision = reader
 
             def has_vision(self):

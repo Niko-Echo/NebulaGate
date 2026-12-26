@@ -88,24 +88,32 @@ def emergency_watch(run, job):
         thread.join()
 
 
+def option(argv, flag):
+    matches = [arg.split("=", 1)[1] if "=" in arg else argv[i + 1]
+               for i, arg in enumerate(argv) if arg.startswith(flag + "=")
+               or (arg == flag and i + 1 < len(argv))]
+    return str(matches[0]) if len(matches) == 1 else None
+
+
 def configure_vision(config, version, advanced=None):
-    if version != "0.1.74" or config["model_name"].lower() != MIAOMIAO:
-        return
-    exe = Path(config["exe"])
     args = config["args"]
-    trunk = ROOT / "Qwen4-35B-A3B-Uncensored-XL-Miaomiao" / "trunk40.gguf"
-    if (exe.name.lower() != "strata.exe" or "--native" not in args or
-            Path(args[args.index("--native") + 1]) != trunk or "--ple-gguf" not in args):
-        raise launcher.LauncherError("Unexpected Miaomiao GGUF binding.")
     if advanced and advanced["vision"] == "关":
         config.pop("vision", None)
         config["args"] = [x for x in args if x != "--vision"]
         return
-    reader = exe.with_name("strata-vision.exe")
-    check_paths([trunk, reader])
-    config["vision"] = {"exe": str(reader), "model": str(trunk),
-                        "mmproj": str(asset("mmproj-BF16.gguf")), "gpu": False,
-                        "threads": 4, "max_tokens": 300}
+    reader = Path(config["exe"]).with_name("strata-vision.exe")
+    trunk = option(args, "--native")
+    vision = config.get("vision")
+    if not vision:
+        # The bundled projector is pinned to this exact trunk. Never attach
+        # it to another checkpoint just because it has MTP/PLE flags.
+        if not trunk or Path(trunk) != ROOT / "Qwen4-35B-A3B-Uncensored-XL-Miaomiao" / "trunk40.gguf":
+            return
+        vision = {"model": trunk, "mmproj": str(asset("mmproj-BF16.gguf"))}
+    check_paths([vision["model"], vision["mmproj"], reader])
+    config["vision"] = {"exe": str(reader), "model": vision["model"], "mmproj": vision["mmproj"],
+                        "gpu": vision.get("gpu", False), "threads": vision.get("threads", 4),
+                        "max_tokens": vision.get("max_tokens", 300)}
     if advanced:
         config["vision"].update(gpu=advanced["device"] == "GPU", max_tokens=int(advanced["tokens"]))
     if "--vision" not in args:
@@ -115,7 +123,6 @@ def configure_vision(config, version, advanced=None):
 def vision_cleanup(run, config):
     # Called inside the supervisor, including game restore. Never reuse a job
     # report or accept a skipped/partial result for a new vision launch.
-    from wincache import cleanup
     if not launcher.cache_auto_setting() or (run / "stop").exists():
         raise launcher.LauncherError("Vision needs authorized pre-load cleanup.")
     binding = config["_native_launch"]
@@ -124,7 +131,7 @@ def vision_cleanup(run, config):
     cache.mkdir(parents=True, exist_ok=True)
     os.environ.update(TEMP=str(cache), TMP=str(cache), HF_HOME=str(cache / "hf"),
                       HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-    result = cleanup()
+    result = launcher.measured_cleanup(run)
     launcher.write_json(run / "cache-cleanup.json", result)
     if result.get("outcome") != "completed":
         raise launcher.LauncherError("Vision pre-load cleanup was not confirmed.")
@@ -211,6 +218,14 @@ def prepare(source, engine, exe, install_root):
         else:
             normalized.append(arg)
     config["args"] = normalized
+    # Only import local weights, never an executable supplied by a model.
+    vision = original.get("vision")
+    if isinstance(vision, dict) and vision.get("mmproj"):
+        base = source.parent / original.get("cwd", ".")
+        trunk = vision.get("model") or option(normalized, "--native")
+        if not trunk:
+            raise launcher.LauncherError("Vision needs a model or --native weight.")
+        config["vision"] = {"model": str(base / trunk), "mmproj": str(base / vision["mmproj"])}
     check_strata_paths(config)
     return config
 
@@ -233,12 +248,6 @@ def effective_text(service):
     if not isinstance(getattr(engine, "spawn", None), tuple) or not engine.alive():
         return {}
     proc = engine.proc
-
-    def option(argv, flag):
-        matches = [arg.split("=", 1)[1] if "=" in arg else argv[i + 1]
-                   for i, arg in enumerate(argv) if arg.startswith(flag + "=")
-                   or (arg == flag and i + 1 < len(argv))]
-        return str(matches[0]) if len(matches) == 1 else None
 
     args = engine.spawn[1]
     observed = {"context": str(engine.max_context),
@@ -273,11 +282,10 @@ def install_effective_metrics(server):
 
     def with_effective(self, *args, **kwargs):
         result = metrics(self, *args, **kwargs)
-        if getattr(self, "model", "").lower() == MIAOMIAO:
-            try:
-                result["native_effective"] = effective_text(self)
-            except (AttributeError, IndexError, TypeError, ValueError):
-                pass
+        try:
+            result["native_effective"] = effective_text(self)
+        except (AttributeError, IndexError, TypeError, ValueError):
+            pass
         return result
 
     service.metrics = with_effective
@@ -348,8 +356,9 @@ def elastic_args(args):
 
 
 def apply_advanced(config, version, v, elastic, replay=False):
-    if (version != "0.1.74" or config["model_name"].lower() != MIAOMIAO or config.get("gpu", 0) != 0
-            or "--ple-gguf" not in config["args"]):
+    gpu = config.get("gpu", 0)
+    if (not config.get("model_name", "").strip() or type(gpu) is not int or gpu < 0
+            or not option(config["args"], "--ple-gguf")):
         raise launcher.LauncherError("Unsupported advanced engine binding.")
     for key, choices in {"context": ("32768", "65536", "131072", "262144"),
                          "resident": ("20480", "32768", "65536"),
@@ -368,10 +377,10 @@ def apply_advanced(config, version, v, elastic, replay=False):
     # A replay already has the exact engine argv that reached readiness.
     if not replay:
         args = config["args"]
-        if args.count("--mtp") != 1 or "--draft" in args or "--draft-model" in args:
+        mtp = option(args, "--mtp")
+        if not mtp or mtp.startswith("--") or any(a.partition("=")[0] in ("--draft", "--draft-model") for a in args):
             raise ValueError("Expected the original MTP profile")
-        mtp = args[args.index("--mtp")+1]
-        if v["elastic"] == "开" or (v["elastic"] == "自动" and elastic and v["resident"] == "32768"):
+        if gpu == 0 and (v["elastic"] == "开" or (v["elastic"] == "自动" and elastic and v["resident"] == "32768")):
             args = elastic_args(args)
         else:
             args = [a for a in args if a.partition("=")[0] != "--vram-elastic"]
@@ -449,8 +458,8 @@ def main():
     launcher.STATE.mkdir(exist_ok=True)
     if args.engine == "strata":
         name = preset["model_name"]
-        if (not advanced and args.elastic and args.version == "0.1.74" and preset.get("gpu", 0) == 0
-                and "miaomiao" in name.lower() and "--ple-gguf" in preset["args"]):
+        if (not advanced and args.elastic and preset.get("gpu", 0) == 0
+                and option(preset["args"], "--mtp") and option(preset["args"], "--ple-gguf")):
             preset["args"] = elastic_args(preset["args"])
     else:
         first = preset["_native_basalt_config"]["models"][0]

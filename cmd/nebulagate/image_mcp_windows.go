@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"io"
@@ -17,11 +18,11 @@ import (
 
 const imageFunction = "generate_image"
 const imageToolTimeout = 660 * time.Second
-const imageDescription = `Generate only when explicitly requested. Copy the original visual request verbatim (including Chinese and exclusions) into requirements. Use short comma-separated English/Danbooru tags, essentials first. Put explicit edits in prompt; optionally split remaining tags among subject, outfit, style_tags and composition without repeating. Bind colors and motifs to parts (gold trim on cuffs); separate iris from glow, base from highlights. Keep each subject's tags together. Only unwanted features in negative, never NOT X in prompt. Transfer only requested reference aspects, edits override guesses. Never invent unseen details.
+const imageDescription = `Generate only when the user asks to draw, generate, or edit an image; when asked, you may output a brief lead-in message, then call this tool immediately in the same turn without pausing to wait for another confirmation. Copy the original visual request verbatim (including Chinese and exclusions) into requirements. Use short comma-separated English/Danbooru tags, essentials first. Put explicit edits in prompt; optionally split remaining tags among subject, outfit, style_tags and composition without repeating. Bind colors and motifs to parts (gold trim on cuffs); separate iris from glow, base from highlights. Keep each subject's tags together. Only unwanted features in negative, never NOT X in prompt. Transfer only requested reference aspects, edits override guesses. Never invent unseen details.
 Default to a single illustration. For scenes put the main place or action FIRST in prompt, then the framing and big shapes. Use scene for near/middle/far relationships and lighting. Use props for minor details last, specifying size, count, color and placement in one phrase. When a single illustration has 2+ distinct characters, explicit spatial placement (left/center/right, foreground/background, corners), or contrasting subject/object colors that could bleed, proactively pass regions (1–3 distinct areas): put ONLY shared setting, lighting, camera, total count (e.g. 2girls) and global style in prompt/scene/style_tags, and isolate each region's own character/object, colors, outfit and local action in regions[].tags. For a distant setting show an open sightline, e.g. wide establishing shot, outdoors, horizon. Keep tags short. Never lead with style boilerplate. Use no humans for an empty scene. Do not use style:soft_muted merely because the user provided a style reference; use it only for an explicit muted palette. Translate the request into compact scene-specific tags: subject and action, spatial relationships, setting, light, medium, camera. For scenery or objects do not invent people, outfits or white backgrounds. Use 1216x832 for a requested landscape, 832x1216 for portrait, 1024x1024 for square unless the user specifies otherwise. To borrow traits from an attached image use mode:"single", reference_id from this chat, reference_scope:"style" for rendering only, "subject" for appearance only, "both" for both; set reference_guidance:true ONLY when the user explicitly wants stronger visual fidelity from that attached reference via locally authorized IP-Adapter Plus SDXL (explicit prompt edits always take priority; omit or false for text-only trait extraction). Do not invent IDs, never pass paths or URLs.
 Only when explicitly asked to follow an attachment's outlines or layout, use mode:"single", reference_id and controlnet:"canny" (contours only; omit reference_scope unless also borrowing traits). Never combine with IP-Adapter, repaint or three views. Report actual guidance or fallback.
 For 三视图 / 正侧背 / front-side-back turnaround call once with mode:"three_view", shared tags, and any explicit pose in composition. Default upright, eye level. Automatic local side/back guidance from this call's front only. One ordered full-length white-background PNG. Omit review unless explicitly requested; report actual guidance, review and uncertainties from the result. Never claim verified consistency. For scenes preserve actions, spatial relations, camera and lighting.
-Keep explicit counts attached to their objects; never invent an exact count. Preserve distant features as separate tags. Omit dimensions for launcher defaults (normally 832x1216); at most 1048576 pixels. Set review:true for requested review; compares candidate to text, not reference pixels. At most one targeted redraw. Stop on failure or unavailable review; don't call again automatically.`
+Keep explicit counts attached to their objects; never invent an exact count. Preserve distant features as separate tags. Omit dimensions for launcher defaults (normally 832x1216); single: 64–2048 per side, multiples of 8, at most 4194304 pixels. Three-view panels: maximum 1536 per side and 1048576 pixels. Set review:true for requested review; compares candidate to text, not reference pixels. At most one targeted redraw. Stop on failure or unavailable review; don't call again automatically.`
 
 var imageSchema = json.RawMessage(`{
  "type":"object","additionalProperties":false,"required":["prompt"],"properties":{
@@ -53,8 +54,8 @@ var imageSchema = json.RawMessage(`{
  "front_back_weight":{"type":"number","minimum":0.1,"maximum":0.8,"description":"Optional back guidance weight. Default 0.42."},
  "front_start":{"type":"number","minimum":0,"maximum":0.5,"description":"Optional guidance start fraction. Default 0."},
  "front_end":{"type":"number","minimum":0.4,"maximum":1,"description":"Optional guidance end fraction. Default 0.75. Must exceed front_start by at least 0.2."},
- "width":{"type":"integer","minimum":64,"maximum":1536,"multipleOf":8},
- "height":{"type":"integer","minimum":64,"maximum":1536,"multipleOf":8},
+ "width":{"type":"integer","minimum":64,"maximum":2048,"multipleOf":8},
+ "height":{"type":"integer","minimum":64,"maximum":2048,"multipleOf":8},
  "seed":{"type":"integer","minimum":-1,"maximum":281474976710655}
 }}`)
 
@@ -107,7 +108,26 @@ type imageReviewOptions struct {
 	requirements                                    string
 }
 
+func (g *nativeGateway) imageContract() (string, json.RawMessage) {
+	c, err := readChoices(g.stateDir())
+	if err != nil || !c.Portable || !locateImageModel(c.Checkpoint).anima {
+		return imageDescription, imageSchema
+	}
+	return "Generate a single Anima image only when explicitly requested. Use natural language, tags or both. Preserve user wording. Put exclusions in negative. No SDXL adapters, repaint or turnaround.", json.RawMessage(`{
+		"type":"object","additionalProperties":false,"required":["prompt"],"properties":{
+		"prompt":{"type":"string","minLength":1,"maxLength":4000},
+		"negative":{"type":"string","maxLength":2000},
+		"requirements":{"type":"string","minLength":1,"maxLength":4000},
+		"width":{"type":"integer","minimum":64,"maximum":2048,"multipleOf":8},
+		"height":{"type":"integer","minimum":64,"maximum":2048,"multipleOf":8},
+		"seed":{"type":"integer","minimum":-1,"maximum":281474976710655}}}`)
+}
+
 func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
+	return modelToolInput(raw, false)
+}
+
+func modelToolInput(raw []byte, anima bool) (imageRequest, imageReviewOptions, bool) {
 	req := imageRequest{Workflow: waiID, guidance: defaultFrontTuning()}
 	var review imageReviewOptions
 	var subject, outfit, styleTags, composition, scene, props string
@@ -144,6 +164,9 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		review.mode = "single"
 	}
 	three := review.mode == "three_view"
+	if anima && (three || fields["edit_id"] != nil || fields["controlnet"] != nil || review.referenceGuidance || fields["style"] != nil) {
+		return bad(errAnimaFeature.Error())
+	}
 	if fields["controlnet"] != nil || fields["controlnet_strength"] != nil || fields["controlnet_end"] != nil {
 		if control != "canny" || !cn.valid() || review.mode != "single" || !imageJobID.MatchString(review.reference) || review.referenceGuidance || review.frontGuidance || fields["edit_id"] != nil {
 			return bad("controlnet:canny requires single, current reference_id, strength 0.1..1 and end 0.4..0.95; no IP-Adapter or repaint")
@@ -192,10 +215,10 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		return bad("requirements")
 	case utf8.RuneCountInString(req.Negative) > imageMaxNegative:
 		return bad("negative")
-	case fields["width"] != nil && (!imageDimensionOK(req.Width) || req.Width > 1536):
-		return bad("width (64..1536, multiple of 8)")
-	case fields["height"] != nil && (!imageDimensionOK(req.Height) || req.Height > 1536):
-		return bad("height (64..1536, multiple of 8)")
+	case fields["width"] != nil && !imageDimensionOK(req.Width):
+		return bad("width (64..2048, multiple of 8)")
+	case fields["height"] != nil && !imageDimensionOK(req.Height):
+		return bad("height (64..2048, multiple of 8)")
 	case req.Seed != nil && (*req.Seed < -1 || *req.Seed > imageMaxSeed):
 		return bad("seed")
 	}
@@ -222,7 +245,16 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		if scene != "" || props != "" {
 			sections = []string{subject, outfit, composition, scene, styleTags, props}
 		}
-		if !mergeWAIFields(&req, sections...) {
+		if anima {
+			for _, section := range sections {
+				if section != "" {
+					req.Prompt += ", " + section
+				}
+			}
+			if utf8.RuneCountInString(req.Prompt) > imageMaxPrompt {
+				return bad("prompt")
+			}
+		} else if !mergeWAIFields(&req, sections...) {
 			return bad("structured tags: use shorter, balanced tags")
 		}
 	}
@@ -230,6 +262,9 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 		return bad(problem)
 	}
 	if three {
+		if req.Width > 1536 || req.Height > 1536 {
+			return bad("three_view width/height exceeds 1536")
+		}
 		if req.Width >= 1024 && req.Height >= 512 && req.Width > req.Height {
 			review.correctedSize = true
 			req.Width, req.Height = 768, 1280
@@ -244,8 +279,11 @@ func toolInput(raw []byte) (imageRequest, imageReviewOptions, bool) {
 			return bad("width/height: expected portrait panels")
 		}
 	}
-	if req.Width*req.Height > 1<<20 {
+	if three && req.Width*req.Height > 1<<20 {
 		return bad("width * height exceeds 1048576 pixels")
+	}
+	if req.Width*req.Height > imageMaxPixels {
+		return bad("width * height exceeds 4194304 pixels")
 	}
 	return req, review, true
 }
@@ -264,7 +302,8 @@ func (out generatedImage) text() string {
 }
 
 func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImage {
-	req, review, ok := toolInput(args)
+	cfg, configErr := loadImageConfig(g.stateDir())
+	req, review, ok := modelToolInput(args, cfg.portable && cfg.workflowID() == animaID)
 	if !ok {
 		if review.invalid == "" {
 			review.invalid = "JSON or request length"
@@ -333,8 +372,15 @@ func (g *nativeGateway) generate(ctx context.Context, args []byte) generatedImag
 	if ctx.Err() != nil {
 		return generatedImage{problem: "Image request canceled."}
 	}
-	job, err := createImageJob(g.stateDir(), req)
+	if configErr != nil {
+		return generatedImage{problem: "Cannot queue image. Check the selected checkpoint and ComfyUI configuration."}
+	}
+	job, err := queueToolImage(g.stateDir(), cfg, req)
 	if err != nil {
+		var problem animaProblem
+		if errors.As(err, &problem) {
+			return generatedImage{problem: problem.Error()}
+		}
 		return generatedImage{problem: "Cannot queue image. Check the selected checkpoint and ComfyUI configuration."}
 	}
 	out := g.awaitImage(ctx, job.ID)
@@ -438,7 +484,7 @@ func (g *nativeGateway) completedImage(id string) generatedImage {
 // Re-encode only pixels: Comfy PNG ancillary chunks can contain workflow details.
 func cleanPNG(data []byte) []byte {
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width > 1536 || cfg.Height > 1536 || cfg.Width*cfg.Height > 1<<20 {
+	if err != nil || cfg.Width > imageMaxDimension || cfg.Height > imageMaxDimension || cfg.Width*cfg.Height > imageMaxPixels {
 		return nil
 	}
 	img, err := png.Decode(bytes.NewReader(data))
@@ -558,8 +604,9 @@ func (g *nativeGateway) serveMCP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		reply(struct{}{})
 	case "tools/list":
+		description, schema := g.imageContract()
 		reply(map[string]any{"tools": []any{
-			map[string]any{"name": imageFunction, "description": imageDescription, "inputSchema": imageSchema},
+			map[string]any{"name": imageFunction, "description": description, "inputSchema": schema},
 			map[string]any{"name": analyzeFunction, "description": analyzeDescription, "inputSchema": analyzeSchema},
 		}})
 	case "tools/call":

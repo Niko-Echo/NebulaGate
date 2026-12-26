@@ -37,6 +37,7 @@ engines/
 *.sqlite*
 *.json*
 !/cmd/nebulagate/wai-v17.json
+!/cmd/nebulagate/anima.json
 !/tests/vision-opencode.json
 !/plugins/opencode-wake/package.json
 !/plugins/opencode-wake/tsconfig.json

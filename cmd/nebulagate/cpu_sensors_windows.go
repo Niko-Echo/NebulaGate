@@ -21,7 +21,7 @@ const (
 var (
 	cpuSensorRetryUnix atomic.Int64
 	cpuSensorClient    = &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true}, // No proxy or persistent connection.
+		Transport:     &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 32 << 10}, // No proxy or persistent connection.
 		Timeout:       250 * time.Millisecond,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -29,7 +29,7 @@ var (
 
 func sampleCPUSensors() (temperature, power reading) {
 	now := time.Now()
-	if now.UnixNano() < cpuSensorRetryUnix.Load() {
+	if left := cpuSensorRetryUnix.Load() - now.UnixNano(); left > 0 && left <= int64(cpuSensorBackoff) {
 		return
 	}
 	resp, err := cpuSensorClient.Get(cpuSensorURL)
@@ -60,6 +60,124 @@ type energyMeter struct {
 	closed         bool
 }
 
+type cpuSnapshot struct {
+	at          time.Time
+	temp, power reading
+	source      string
+	generation  uint64
+}
+
+// The UI only requests work and consumes snapshots. A slow local web server
+// must not delay token speed, game detection, or the next host sample.
+type cpuSampler struct {
+	meter      energyMeter
+	busy       atomic.Bool
+	last       atomic.Pointer[cpuSnapshot]
+	next       time.Time // UI thread only
+	generation atomic.Uint64
+}
+
+func (s *cpuSampler) invalidate() {
+	s.generation.Add(1)
+	s.last.Store(nil)
+	s.next = time.Time{}
+	cpuSensorRetryUnix.Store(0)
+}
+
+func (s *cpuSampler) request(now time.Time, visible bool) {
+	now = now.Round(0)
+	if !visible {
+		if !s.next.IsZero() {
+			s.invalidate()
+		}
+		return
+	}
+	if !s.next.IsZero() {
+		left := s.next.Sub(now)
+		if left > 100*time.Millisecond && left <= resourceInterval {
+			return
+		}
+		if left > resourceInterval || left < resourceInterval-monitorGap {
+			s.invalidate()
+		}
+	}
+	if !s.busy.CompareAndSwap(false, true) {
+		return
+	}
+	gen := s.generation.Load()
+	reset := s.next.IsZero()
+	s.next = now.Add(resourceInterval)
+	go func() {
+		defer s.busy.Store(false)
+		if reset {
+			s.meter.mu.Lock()
+			s.meter.release()
+			s.meter.retry = time.Time{}
+			s.meter.mu.Unlock()
+		}
+		snap := s.collect(now)
+		snap.generation = gen
+		if gen == s.generation.Load() {
+			s.last.Store(&snap)
+		}
+	}()
+}
+
+func (s *cpuSampler) collect(now time.Time) cpuSnapshot {
+	temp, power := sharedCPU(now)
+	source := ""
+	if temp.valid || power.valid {
+		source = "HWiNFO"
+	}
+	if !temp.valid || !power.valid {
+		t, p := sampleCPUSensors()
+		if (!temp.valid && t.valid) || (!power.valid && p.valid) {
+			if source != "" {
+				source += " + "
+			}
+			source += "LHM"
+		}
+		if !temp.valid {
+			temp = t
+		}
+		if !power.valid {
+			power = p
+		}
+	}
+	if !power.valid {
+		power = s.meter.power(now)
+		if power.valid {
+			if source != "" {
+				source += " + "
+			}
+			source += "EMI"
+		}
+	}
+	return cpuSnapshot{at: now, temp: temp, power: power, source: source}
+}
+
+func (s *cpuSampler) apply(sample *resourceSample, now time.Time) {
+	sample.cpuTemperature, sample.cpuPower, sample.cpuSource = reading{}, reading{}, ""
+	if v := s.last.Load(); v != nil && v.generation == s.generation.Load() {
+		if age := now.Round(0).Sub(v.at); age >= 0 && age <= 2*resourceInterval {
+			sample.cpuTemperature, sample.cpuPower, sample.cpuSource = v.temp, v.power, v.source
+		}
+	}
+}
+
+func cpuText(s resourceSample, compact bool) string {
+	part := func(v reading, unit string) string {
+		if !v.valid {
+			return "--"
+		}
+		if compact {
+			return stripNumber(v, unit != "W") + unit
+		}
+		return decimal(v, unit)
+	}
+	return part(s.cpu, "%") + "(" + part(s.cpuTemperature, "°C") + ") " + part(s.cpuPower, "W")
+}
+
 func (m *energyMeter) close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -81,7 +199,9 @@ func (m *energyMeter) backoff(now time.Time) reading {
 }
 
 func cpuPackageEnergyPower(name string, milliwatts float64) reading {
-	if !strings.EqualFold(strings.TrimSpace(name), "RAPL_Package0_PKG") {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "rapl_package0_pkg", "rapl_package_0_pkg", "amd_rapl_package0_pkg", "cpu_package_0", "cpu_package0", "cpu package 0":
+	default:
 		return reading{}
 	}
 	r := measured(milliwatts / 1000)
@@ -167,12 +287,12 @@ func readCPUSensors(r io.Reader) (temperature, power reading) {
 	visit = func(node lhmSensorNode) {
 		switch {
 		case strings.HasPrefix(node.SensorID, "/intelcpu/0/temperature/") && node.Text == "CPU Package",
-			strings.HasPrefix(node.SensorID, "/amdcpu/0/temperature/") && (node.Text == "Core (Tdie)" || node.Text == "Core (Tctl/Tdie)"):
-			if value := lhmReading(node.RawValue, "°C"); value.valid {
+			strings.HasPrefix(node.SensorID, "/amdcpu/0/temperature/") && (node.Text == "Core (Tdie)" || node.Text == "Core (Tctl/Tdie)" || node.Text == "CPU (Tctl/Tdie)"):
+			if value := lhmReading(node.RawValue, "°C"); value.valid && value.value <= 150 {
 				temperature = value
 			}
 		case strings.HasPrefix(node.SensorID, "/intelcpu/0/power/") && node.Text == "CPU Package",
-			strings.HasPrefix(node.SensorID, "/amdcpu/0/power/") && node.Text == "Package":
+			strings.HasPrefix(node.SensorID, "/amdcpu/0/power/") && (node.Text == "Package" || node.Text == "CPU Package"):
 			if value := lhmReading(node.RawValue, "W"); value.valid && value.value <= 2000 {
 				power = value
 			}

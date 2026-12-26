@@ -16,7 +16,10 @@ TOOL_TIMEOUT = 660
 CONTROL_TIMEOUT = 10
 MAX_REQUEST = 64 << 10
 MAX_RESPONSE = 16 << 20
-DEFAULT_URL = "http://127.0.0.1:47834/mcp"
+_port = os.getenv("NEBULAGATE_PORT", "")
+if not (1 <= len(_port) <= 5 and _port.isascii() and _port.isdigit() and 1 <= int(_port) <= 65535):
+    _port = "47834"
+DEFAULT_URL = f"http://127.0.0.1:{int(_port)}/mcp"
 
 
 class NoRedirect(HTTPRedirectHandler):

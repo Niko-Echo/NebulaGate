@@ -218,19 +218,25 @@ func TestPrivateAuthorizationFrames(t *testing.T) {
 	child := &gatewayChild{}
 	read, write := io.Pipe()
 	done := make(chan struct{})
-	go func() { child.readPrivate(read); close(done) }()
+	publish := func(shareFrame) error { return nil }
+	go func() { defer read.Close(); child.scanPrivate(read, publish); close(done) }()
 	const prompt = "https://login.tailscale.com/a/fixture-token"
-	io.WriteString(write, `{"authorization":"`+prompt+`"}`+"\n")
-	if child.authorization() != "" {
+	invalid := &gatewayChild{}
+	invalid.scanPrivate(strings.NewReader(`{"authorization":"`+prompt+`"}`+"\n"+`{"phase":"awaiting_authorization"}`+"\n"), func(shareFrame) error { t.Fatal("continued after unsolicited authorization"); return nil })
+	if invalid.authorization() != "" {
 		t.Fatal("accepted authorization without a waiting phase")
 	}
-	io.WriteString(write, "{\"phase\":\"awaiting_authorization\"}\n"+
-		`{"authorization":"https://login.tailscale.com.example/a/fixture-token"}`+"\n")
-	io.WriteString(write, `{"phase":`) // Wait until the scanner reads past the invalid frame.
-	if child.authorization() != "" {
+	invalid.scanPrivate(strings.NewReader("{\"phase\":\"awaiting_authorization\"}\n"+
+		`{"authorization":"https://login.tailscale.com.example/a/fixture-token"}`+"\n"+`{"phase":"running","url":"https://fixture.ts.net/v1"}`+"\n"), func(f shareFrame) error {
+		if f.Phase == "running" {
+			t.Fatal("continued after invalid host")
+		}
+		return nil
+	})
+	if invalid.authorization() != "" {
 		t.Fatal("accepted an invalid authorization host")
 	}
-	io.WriteString(write, "\"awaiting_authorization\"}\n"+`{"authorization":"`+prompt+`"}`+"\n")
+	io.WriteString(write, "{\"phase\":\"awaiting_authorization\"}\n"+`{"authorization":"`+prompt+`"}`+"\n")
 	deadline := time.Now().Add(time.Second)
 	for child.authorization() == "" && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
