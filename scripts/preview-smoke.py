@@ -68,7 +68,10 @@ try:
         user.EnumWindows(inspect, 0)
         time.sleep(.1)
     print(edition, seen, flush=True)
-    assert seen == ({"UI", "warning"} if edition == "Lite" else {"UI"})
+    # The current launcher validates Python on first bridge use, not at startup.
+    assert seen == {"UI"}
+    if edition == "Lite":
+        assert not (app / "python").exists() and not Path(env["NATIVE_PREVIEW_PYTHON"]).exists()
 finally:
     process.terminate()
     process.wait()
